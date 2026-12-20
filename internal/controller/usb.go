@@ -37,7 +37,8 @@ func (u *usbWriter) String() string { return "the USB Report partition at " + u.
 
 func (u *usbWriter) heartbeat(context.Context, report.Heartbeat) error { return nil }
 
-func (u *usbWriter) deliver(_ context.Context, kind report.Kind, msg any) error {
+func (u *usbWriter) deliver(_ context.Context, msg report.Message) error {
+	head := msg.Header()
 	body, err := json.MarshalIndent(msg, "", "  ")
 	if err != nil {
 		return err
@@ -45,7 +46,7 @@ func (u *usbWriter) deliver(_ context.Context, kind report.Kind, msg any) error 
 	if fi, err := os.Stat(u.dir); err != nil || !fi.IsDir() {
 		return fmt.Errorf("no USB Report partition mounted at %s", u.machinePath)
 	}
-	runDir := filepath.Join(u.dir, runIDOf(msg))
+	runDir := filepath.Join(u.dir, head.RunID)
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return err
 	}
@@ -53,25 +54,13 @@ func (u *usbWriter) deliver(_ context.Context, kind report.Kind, msg any) error 
 	if err != nil {
 		return err
 	}
-	if err := writeFileSync(runDir, fmt.Sprintf("%04d-%s.json", len(existing)+1, kind), append(body, '\n')); err != nil {
+	if err := writeFileSync(runDir, fmt.Sprintf("%04d-%s.json", len(existing)+1, head.Kind), append(body, '\n')); err != nil {
 		return err
 	}
 	if final, ok := msg.(report.Final); ok {
 		return writeFileSync(runDir, "summary.txt", []byte(summary(final)))
 	}
 	return nil
-}
-
-func runIDOf(msg any) string {
-	switch m := msg.(type) {
-	case report.Started:
-		return m.RunID
-	case report.Final:
-		return m.RunID
-	case report.Heartbeat:
-		return m.RunID
-	}
-	panic(fmt.Sprintf("not a Report message: %T", msg))
 }
 
 // writeFileSync writes name in dir atomically and durably: the stick may be
@@ -112,7 +101,7 @@ func summary(f report.Final) string {
 		fmt.Fprintf(&b, "Reason:   %s\n", f.AbortReason)
 	}
 	fmt.Fprintf(&b, "Run ID:   %s\n", f.RunID)
-	fmt.Fprintf(&b, "Profile:  %s %s\n", f.Profile.Name, cmpVersion(f.Profile.Version))
+	fmt.Fprintf(&b, "Profile:  %s\n", f.Profile)
 	fmt.Fprintf(&b, "Machine:  system UUID %s, serial %s\n", orUnknown(f.Machine.SystemUUID), orUnknown(f.Machine.Serial))
 	fmt.Fprintf(&b, "Finished: %s\n", f.SentAt.Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintf(&b, "Elapsed:  %s\n", formatElapsed(f.ElapsedSeconds))
@@ -171,13 +160,6 @@ func addressSummary(a report.FailingAddress) string {
 		}
 	}
 	return strings.Join(parts, ", ")
-}
-
-func cmpVersion(v string) string {
-	if v == "" {
-		return "(no version)"
-	}
-	return "v" + v
 }
 
 func orUnknown(s string) string {

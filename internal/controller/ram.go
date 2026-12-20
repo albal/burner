@@ -31,7 +31,7 @@ func verifyRAM(tests *testRunner, root sysroot.Root, r profile.RAM, final *repor
 
 	if d := r.Stressapptest.Duration; d > 0 {
 		var o ramtest.Outcome
-		err := tests.run("ram", "stressapptest", d, d, func(ctx context.Context) (err error) {
+		err := tests.run(report.RAMVerification, "stressapptest", d, d, func(ctx context.Context) (err error) {
 			o, err = ramtest.Stressapptest(ctx, mb, d)
 			return err
 		})
@@ -52,7 +52,7 @@ func verifyRAM(tests *testRunner, root sysroot.Root, r profile.RAM, final *repor
 		// How long memtester takes depends on the machine; allow a generous
 		// memtesterMaxPerGiB per GiB per loop before calling it hung.
 		limit := time.Duration(loops) * time.Duration(max(mb/1024, 1)) * memtesterMaxPerGiB
-		err := tests.run("ram", "memtester", 0, limit, func(ctx context.Context) (err error) {
+		err := tests.run(report.RAMVerification, "memtester", 0, limit, func(ctx context.Context) (err error) {
 			o, err = ramtest.Memtester(ctx, mb, loops)
 			return err
 		})

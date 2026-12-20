@@ -87,7 +87,7 @@ func Run(ctx context.Context, opts Options) int {
 			Injected:      p.Inject,
 		}
 	}
-	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, dest)
+	logf("Run %s with Profile %s, reporting to %s", runID, ref, dest)
 	screen := newProgressScreen(opts.Console, runID, ref, start)
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
@@ -103,7 +103,7 @@ func Run(ctx context.Context, opts Options) int {
 		Inventory: inventory.Read(opts.Root),
 		Heartbeat: heartbeatSettings,
 	}
-	if err := dest.deliver(ctx, report.KindStarted, started); err != nil {
+	if err := dest.deliver(ctx, started); err != nil {
 		logf("delivering started Report: %v; continuing the Run", err)
 		final.Warnings = append(final.Warnings, fmt.Sprintf("started Report was not delivered: %v", err))
 	}
@@ -144,7 +144,7 @@ func Run(ctx context.Context, opts Options) int {
 	ctx = context.WithoutCancel(ctx)
 	logf("Verdict %s", final.Verdict)
 	screen.verdict(final.Verdict, final.AbortReason)
-	if err := dest.deliver(ctx, report.KindFinal, final); err != nil {
+	if err := dest.deliver(ctx, final); err != nil {
 		logf("delivering final Report: %v; halting", err)
 		showHalt(opts.Console, final.Verdict, runID, dest)
 		// Halt, whatever the Profile's end-of-Run action, so the Verdict stays
@@ -175,7 +175,7 @@ func attended(p profile.Profile, dest destination) bool {
 type destination interface {
 	// deliver stores a started or final Report, retrying as the destination
 	// allows; an error means it was not delivered.
-	deliver(ctx context.Context, kind report.Kind, msg any) error
+	deliver(ctx context.Context, msg report.Message) error
 	// heartbeat makes one attempt to deliver a Heartbeat.
 	heartbeat(ctx context.Context, hb report.Heartbeat) error
 	// String describes the destination for the log and the halt screen.
@@ -241,7 +241,7 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, rampUp 
 
 	planned := p.CPU.Duration.Duration
 	var outcome stressng.Outcome
-	err := tests.run("cpu", "stress-ng", planned, planned, func(ctx context.Context) (err error) {
+	err := tests.run(report.CPUVerification, "stress-ng", planned, planned, func(ctx context.Context) (err error) {
 		outcome, err = runWorkloads(ctx, p.CPU.Workloads, planned, rampUp)
 		return err
 	})
@@ -372,7 +372,7 @@ type testRunner struct {
 // run runs one tool as the given test. planned is how long the tool should
 // take (0 if unknown), reported in each Heartbeat; limit is how long it may
 // take before the hang timeout starts. It returns the tool's error.
-func (r *testRunner) run(test, tool string, planned, limit time.Duration, fn func(context.Context) error) error {
+func (r *testRunner) run(test report.TestName, tool string, planned, limit time.Duration, fn func(context.Context) error) error {
 	limit += r.timeout
 	toolCtx, cancel := context.WithTimeout(r.ctx, limit)
 	defer cancel()

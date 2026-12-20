@@ -27,7 +27,7 @@ func newProgressScreen(w io.Writer, runID string, profile report.ProfileRef, sta
 	s.write([]string{
 		"Burner Stage B",
 		"Run ID:   " + runID,
-		"Profile:  " + profileLabel(profile),
+		"Profile:  " + profile.String(),
 	})
 	return s
 }
@@ -50,7 +50,7 @@ func (s *progressScreen) show(p report.Progress, t report.Telemetry) {
 		test = fmt.Sprintf("Test:     %s (%s)", p.Test, formatElapsed(p.ElapsedSeconds))
 	}
 	lines := []string{
-		"Profile:  " + profileLabel(s.profile),
+		"Profile:  " + s.profile.String(),
 		test,
 		"Elapsed:  " + formatElapsed(time.Since(s.start).Seconds()),
 	}
@@ -115,13 +115,6 @@ func (s *progressScreen) write(lines []string) {
 		b.WriteString(l + "\n")
 	}
 	io.WriteString(s.w, b.String())
-}
-
-func profileLabel(p report.ProfileRef) string {
-	if p.Version == "" {
-		return p.Name
-	}
-	return p.Name + " v" + p.Version
 }
 
 // wrap joins items with ", " after prefix, continuing on indented lines so

@@ -53,7 +53,8 @@ func newSender(reportURL string, caPEM []byte, retry RetryPolicy, logf func(stri
 
 // deliver sends msg, retrying with increasing delays until it is accepted or
 // the retry window has passed. It returns the last error if it gave up.
-func (s *sender) deliver(ctx context.Context, kind report.Kind, msg any) error {
+func (s *sender) deliver(ctx context.Context, msg report.Message) error {
+	kind := msg.Header().Kind
 	deadline := time.Now().Add(s.retry.Window)
 	backoff := s.retry.InitialBackoff
 	for attempt := 1; ; attempt++ {
@@ -84,7 +85,7 @@ func (s *sender) String() string { return s.baseURL }
 func (s *sender) heartbeat(ctx context.Context, hb report.Heartbeat) error { return s.send(ctx, hb) }
 
 // send makes one delivery attempt.
-func (s *sender) send(ctx context.Context, msg any) error {
+func (s *sender) send(ctx context.Context, msg report.Message) error {
 	body, err := json.Marshal(msg)
 	if err != nil {
 		return err

@@ -46,6 +46,15 @@ type Envelope struct {
 	Injected bool `json:"injected"`
 }
 
+// Header returns the message's Envelope; every Report message has it by
+// embedding Envelope, so every message is a Message.
+func (e Envelope) Header() Envelope { return e }
+
+// Message is any Report message: Started, Heartbeat or Final.
+type Message interface {
+	Header() Envelope
+}
+
 // MachineID ties a Run to a physical machine: the SMBIOS system UUID and
 // serial. A field the firmware does not provide is absent, never guessed.
 type MachineID struct {
@@ -57,6 +66,15 @@ type MachineID struct {
 type ProfileRef struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+}
+
+// String is the Profile's name and version for people, e.g. "standard v3",
+// or "lane7 (no version)" when the Run could not load the Profile.
+func (p ProfileRef) String() string {
+	if p.Version == "" {
+		return p.Name + " (no version)"
+	}
+	return p.Name + " v" + p.Version
 }
 
 // Started is sent when a Run begins.
@@ -183,11 +201,19 @@ type Throttle struct {
 	UnknownReason string `json:"unknown_reason,omitempty"`
 }
 
+// TestName names a test a Run runs, in Progress.
+type TestName string
+
+const (
+	CPUVerification TestName = "cpu"
+	RAMVerification TestName = "ram"
+)
+
 // Progress is how far a Run has got.
 type Progress struct {
-	Test           string  `json:"test"` // the test running now, e.g. "cpu"
-	ElapsedSeconds float64 `json:"elapsed_seconds"`
-	PlannedSeconds float64 `json:"planned_seconds"` // 0 if the test's duration is not known in advance
+	Test           TestName `json:"test"` // the test running now
+	ElapsedSeconds float64  `json:"elapsed_seconds"`
+	PlannedSeconds float64  `json:"planned_seconds"` // 0 if the test's duration is not known in advance
 }
 
 // Final is sent when a Run reaches its Verdict.
