@@ -11,8 +11,10 @@ GOFLAGS_B := -trimpath -ldflags='-s -w -buildid='
 
 all: test build
 
+# -count=1: test point 1 builds the binaries in a subprocess, which Go's test
+# cache cannot see, so cached results could hide controller changes.
 test: vet
-	$(GO) test ./...
+	$(GO) test -count=1 ./...
 
 vet:
 	$(GO) vet ./...

@@ -116,3 +116,57 @@ func kinds(reports []Report) []string {
 	}
 	return k
 }
+
+func TestThrottleFlagsAreUnknownUnderLockdownButTemperaturesRemain(t *testing.T) {
+	collector := StartCollector(t)
+	machine := intelMachine(t, collector)
+	machine.SetLockdown("none [integrity] confidentiality")
+	// The fake msr device would answer, as a real one would not under
+	// lockdown: the flags must still not be guessed from it.
+	machine.SetMSR(0, msrThermStatus, thermStatusThermal)
+	machine.InstallTool("stress-ng", StandInStressNGPassAfter(500*time.Millisecond))
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+
+	hb := firstHeartbeat(t, collector.OnlyRun(t))
+	for _, flag := range []string{"thermal", "prochot", "power_limit"} {
+		if got := hb.Get(t, "telemetry.throttle."+flag); got != "unknown" {
+			t.Errorf("telemetry.throttle.%s = %v under lockdown, want unknown", flag, got)
+		}
+	}
+	if len(hb.List(t, "telemetry.temperatures")) != 3 {
+		t.Errorf("telemetry.temperatures = %v under lockdown, want the hwmon sensors still reported", hb.Get(t, "telemetry.temperatures"))
+	}
+}
+
+func TestActiveThrottleFlagsAreReported(t *testing.T) {
+	collector := StartCollector(t)
+	machine := intelMachine(t, collector)
+	machine.SetMSR(1, msrThermStatus, thermStatusThermal|thermStatusPowerLimit)
+	machine.InstallTool("stress-ng", StandInStressNGPassAfter(500*time.Millisecond))
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+
+	hb := firstHeartbeat(t, collector.OnlyRun(t))
+	want := map[string]string{"thermal": "active", "prochot": "inactive", "power_limit": "active"}
+	for flag, w := range want {
+		if got := hb.Get(t, "telemetry.throttle."+flag); got != w {
+			t.Errorf("telemetry.throttle.%s = %v, want %s", flag, got, w)
+		}
+	}
+}
+
+func firstHeartbeat(t *testing.T, reports []Report) Report {
+	t.Helper()
+	for _, r := range reports {
+		if r.Kind == "heartbeat" {
+			return r
+		}
+	}
+	t.Fatalf("no Heartbeat among Reports %v", kinds(reports))
+	return Report{}
+}
