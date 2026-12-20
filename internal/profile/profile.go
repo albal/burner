@@ -43,6 +43,8 @@ type Profile struct {
 	// RAM is the RAM verification stage; nil if the Profile has no [ram].
 	RAM *RAM `toml:"ram"`
 	ECC ECC  `toml:"ecc"`
+	// Laptop sets the laptop safety rules.
+	Laptop Laptop `toml:"laptop"`
 	// Inject makes the Run an Injected Run: the controller treats one
 	// verification result as a mismatch. Test-only.
 	Inject bool `toml:"inject"`
@@ -102,6 +104,26 @@ type Thermal struct {
 	PollInterval Duration `toml:"poll_interval"`
 }
 
+// Laptop sets how a Run on a machine identified as a laptop treats heavy
+// workloads (fp-simd: AVX and wider).
+type Laptop struct {
+	HeavyWorkloads LaptopRule `toml:"heavy_workloads"`
+}
+
+// LaptopRule is what heavy workloads do on a laptop.
+type LaptopRule string
+
+const (
+	// RampUp runs each heavy workload at stepped part loads before full
+	// load. The default.
+	RampUp LaptopRule = "ramp-up"
+	// FullLoad runs heavy workloads at full load at once, as on a desktop.
+	FullLoad LaptopRule = "full"
+	// AbortOnLaptop ends the Run as ABORT instead of running heavy
+	// workloads.
+	AbortOnLaptop LaptopRule = "abort"
+)
+
 // DefaultThermal is the Thermal setting of a Profile that leaves it out.
 var DefaultThermal = Thermal{CriticalCelsius: 95, PollInterval: Duration{time.Second}}
 
@@ -142,7 +164,7 @@ var DefaultHeartbeat = Heartbeat{Interval: Duration{30 * time.Second}, Missed: 3
 
 // defaults are the values a Profile gets for settings it leaves out.
 func defaults() Profile {
-	return Profile{EndOfRun: PowerOff, Heartbeat: DefaultHeartbeat, Thermal: DefaultThermal}
+	return Profile{EndOfRun: PowerOff, Heartbeat: DefaultHeartbeat, Thermal: DefaultThermal, Laptop: Laptop{HeavyWorkloads: RampUp}}
 }
 
 // Parse decodes and validates a Profile. Unknown keys are an error, so a
@@ -207,6 +229,11 @@ func (p Profile) validate() error {
 		if !slices.Contains(AllWorkloads, w) {
 			errs = append(errs, fmt.Errorf("cpu.workloads: unknown workload %q (known: %s)", w, joinWorkloads(AllWorkloads)))
 		}
+	}
+	switch p.Laptop.HeavyWorkloads {
+	case RampUp, FullLoad, AbortOnLaptop:
+	default:
+		errs = append(errs, fmt.Errorf("laptop.heavy_workloads %q is not one of ramp-up, full, abort", p.Laptop.HeavyWorkloads))
 	}
 	if p.ECC.CorrectedThreshold < 0 {
 		errs = append(errs, errors.New("ecc.corrected_threshold must not be negative"))

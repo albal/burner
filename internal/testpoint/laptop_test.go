@@ -148,3 +148,22 @@ func TestDesktopFinalReportHasNoLaptopSafety(t *testing.T) {
 		t.Errorf("laptop_safety = %v, want absent on a desktop", got)
 	}
 }
+
+func TestProfileCanSwitchOffTheRampUpOnLaptops(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisNotebook, "[laptop]\nheavy_workloads = \"full\"\n")
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if got, want := fpSIMDLoad(t, machine.ToolCalls("stress-ng")), []int{0}; !slices.Equal(got, want) {
+		t.Errorf("fp-simd ran with instances %v, want full load %v", got, want)
+	}
+	final := finalReport(t, collector)
+	if got := final.Get(t, "laptop_safety.heavy_workloads"); got != "full" {
+		t.Errorf("laptop_safety.heavy_workloads = %v, want full", got)
+	}
+	if final.Verdict != "PASS" {
+		t.Errorf("final Verdict %q, want PASS", final.Verdict)
+	}
+}
