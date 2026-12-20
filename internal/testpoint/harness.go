@@ -204,6 +204,22 @@ func (c *Collector) WaitForReport(t *testing.T, kind string, timeout time.Durati
 	}
 }
 
+// RunVerdict is the Verdict the Collector holds for a Run: ABORT if it
+// recorded a Heartbeat timeout, else the final Report's, else "" (none yet).
+func (c *Collector) RunVerdict(t *testing.T, reports []Report) string {
+	t.Helper()
+	verdict := ""
+	for _, r := range reports {
+		switch r.Kind {
+		case "timeout":
+			return r.Verdict
+		case "final":
+			verdict = r.Verdict
+		}
+	}
+	return verdict
+}
+
 // Machine is a fake machine: a directory standing in for the system-files root
 // (/proc, /sys, ...) and a directory of stand-in tools that is put first on
 // the controller's PATH.

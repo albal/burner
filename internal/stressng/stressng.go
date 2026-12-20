@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,10 +40,16 @@ func RunCPU(ctx context.Context, c CPU) (Outcome, error) {
 	args := []string{
 		"--cpu", "0", "--cpu-method", "all",
 		"--verify",
-		"--timeout", fmt.Sprintf("%ds", int(c.Timeout.Seconds())),
+		// Whole seconds, at least 1: "--timeout 0" means run forever.
+		"--timeout", fmt.Sprintf("%ds", max(1, int(math.Ceil(c.Timeout.Seconds())))),
 		"--metrics-brief",
 	}
 	cmd := exec.CommandContext(ctx, "stress-ng", args...)
+	// stress-ng forks its stressors: on cancellation kill the whole group,
+	// and stop waiting for output if a process will not die.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()

@@ -108,7 +108,13 @@ func Run(ctx context.Context, cfg Config) int {
 	}
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
-	stopHeartbeats := startHeartbeats(ctx, p.HeartbeatInterval, func() {
+	// A tool that overruns its planned duration by the missed-Heartbeat
+	// timeout is hung: Heartbeats stop (so the Collector times the Run out
+	// even if the tool cannot be killed) and the tool is killed.
+	toolLimit := p.CPU.Timeout + p.HeartbeatTimeout
+	toolCtx, cancelTool := context.WithTimeout(ctx, toolLimit)
+	defer cancelTool()
+	stopHeartbeats := startHeartbeats(toolCtx, p.HeartbeatInterval, func() {
 		hb := report.Heartbeat{
 			Envelope:  envelope(report.KindHeartbeat),
 			Telemetry: telemetry.Read(cfg.Root),
@@ -122,9 +128,13 @@ func Run(ctx context.Context, cfg Config) int {
 			logf("delivering Heartbeat: %v", err)
 		}
 	})
-	outcome, err := stressng.RunCPU(ctx, p.CPU)
+	outcome, err := stressng.RunCPU(toolCtx, p.CPU)
 	stopHeartbeats()
 	switch {
+	case err != nil && ctx.Err() == nil && toolCtx.Err() != nil:
+		logf("stress-ng hung: still running %v after its planned %v; killed\n%s", toolLimit, p.CPU.Timeout, outcome.Output)
+		final.Verdict = report.ABORT
+		final.Warnings = append(final.Warnings, fmt.Sprintf("CPU verification hung: stress-ng still running %v after its planned %v", toolLimit, p.CPU.Timeout))
 	case err != nil:
 		logf("%v\n%s", err, outcome.Output)
 		final.Verdict = report.ABORT

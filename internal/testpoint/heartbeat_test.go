@@ -217,3 +217,19 @@ func TestCollectorDoesNotTimeOutARunThatKeepsHeartbeating(t *testing.T) {
 		t.Errorf("final Verdict %q, want PASS", got)
 	}
 }
+
+func TestHangingToolEndsAsABORTAtCollector(t *testing.T) {
+	collector := StartCollector(t)
+	machine := intelMachine(t, collector)
+	machine.SetCPUDuration(time.Second)
+	machine.InstallTool("stress-ng", StandInStressNGHang())
+
+	res := machine.RunController(runTimeout)
+
+	if res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0 (Run reached a Verdict); output:\n%s", res.ExitCode, res.Output)
+	}
+	if got := collector.RunVerdict(t, collector.OnlyRun(t)); got != "ABORT" {
+		t.Errorf("Collector's Verdict for a Run whose tool hung: %q, want ABORT; kinds %v", got, kinds(collector.OnlyRun(t)))
+	}
+}
