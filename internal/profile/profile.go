@@ -38,6 +38,8 @@ type Profile struct {
 	EndOfRun  EndOfRun  `toml:"end_of_run"`
 	Heartbeat Heartbeat `toml:"heartbeat"`
 	CPU       CPU       `toml:"cpu"`
+	// RAM is the RAM verification stage; nil if the Profile has no [ram].
+	RAM *RAM `toml:"ram"`
 }
 
 // Heartbeat sets how often a Run sends Heartbeats and how many a Collector may
@@ -51,6 +53,25 @@ type Heartbeat struct {
 type CPU struct {
 	Duration Duration `toml:"duration"`
 }
+
+// RAM sets the RAM verification stage: which tools test how much of the
+// machine's free RAM, and for how long. At least one tool must be set.
+type RAM struct {
+	// FreePercent is the share of free RAM (MemAvailable) each tool tests.
+	FreePercent int `toml:"free_percent"`
+	// Stressapptest is how long stressapptest runs; zero skips it.
+	Stressapptest Duration `toml:"stressapptest"`
+	// MemtesterLoops is how many loops memtester runs; zero skips it.
+	MemtesterLoops int `toml:"memtester_loops"`
+}
+
+// DefaultFreePercent is the share of free RAM tested when [ram] leaves out
+// free_percent. The rest is left to the kernel and the controller.
+const DefaultFreePercent = 90
+
+// MaxFreePercent bounds free_percent: testing all free RAM would leave
+// nothing for the kernel and the controller.
+const MaxFreePercent = 95
 
 // Duration is a time.Duration written in TOML as a Go duration string ("30s",
 // "10m", "8h").
@@ -88,6 +109,9 @@ func Parse(data []byte) (Profile, error) {
 		}
 		return Profile{}, fmt.Errorf("invalid Profile: unknown setting(s) %s", strings.Join(keys, ", "))
 	}
+	if p.RAM != nil && !md.IsDefined("ram", "free_percent") {
+		p.RAM.FreePercent = DefaultFreePercent
+	}
 	if err := p.validate(); err != nil {
 		return Profile{}, fmt.Errorf("invalid Profile %q: %w", p.Name, err)
 	}
@@ -115,6 +139,20 @@ func (p Profile) validate() error {
 	}
 	if p.CPU.Duration.Duration < time.Second {
 		errs = append(errs, errors.New("cpu.duration must be at least 1s"))
+	}
+	if r := p.RAM; r != nil {
+		if r.FreePercent < 1 || r.FreePercent > MaxFreePercent {
+			errs = append(errs, fmt.Errorf("ram.free_percent must be from 1 to %d", MaxFreePercent))
+		}
+		if r.Stressapptest.Duration != 0 && r.Stressapptest.Duration < time.Second {
+			errs = append(errs, errors.New("ram.stressapptest must be at least 1s"))
+		}
+		if r.MemtesterLoops < 0 {
+			errs = append(errs, errors.New("ram.memtester_loops must not be negative"))
+		}
+		if r.Stressapptest.Duration == 0 && r.MemtesterLoops == 0 {
+			errs = append(errs, errors.New("[ram] must set stressapptest, memtester_loops or both"))
+		}
 	}
 	return errors.Join(errs...)
 }

@@ -110,7 +110,7 @@ func Run(ctx context.Context, cfg Config) int {
 		final.Verdict = report.ABORT
 		final.AbortReason = profileErr.Error()
 	} else {
-		runTests(ctx, p, &final, logf)
+		runTests(ctx, cfg.Root, p, &final, logf)
 	}
 
 	final.Envelope = envelope(report.KindFinal)
@@ -139,20 +139,40 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 	return nil
 }
 
-// runTests runs the Profile's tests and records the Verdict in final.
-func runTests(ctx context.Context, p profile.Profile, final *report.Final, logf func(string, ...any)) {
+// runTests runs the Profile's tests and records the Verdict in final. Every
+// stage runs; the Verdict is FAIL if any stage found a fault, else ABORT if
+// any stage could not complete, else PASS.
+func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, logf func(string, ...any)) {
+	final.Verdict = report.PASS
+	abort := func(reason string) {
+		if final.AbortReason == "" {
+			final.AbortReason = reason
+		}
+	}
+
 	outcome, err := stressng.RunCPU(ctx, stressng.CPU{Timeout: p.CPU.Duration.Duration})
 	switch {
 	case err != nil:
 		logf("%v\n%s", err, outcome.Output)
-		final.Verdict = report.ABORT
-		final.AbortReason = fmt.Sprintf("CPU verification did not complete: %v", err)
+		abort(fmt.Sprintf("CPU verification did not complete: %v", err))
 	case outcome.Mismatches > 0:
 		logf("stress-ng reported %d verification mismatch(es)\n%s", outcome.Mismatches, outcome.Output)
+		final.Errors.VerificationMismatches += outcome.Mismatches
+	}
+
+	if p.RAM != nil {
+		if err := verifyRAM(ctx, root, *p.RAM, final, logf); err != nil {
+			logf("%v", err)
+			abort(fmt.Sprintf("RAM verification did not complete: %v", err))
+		}
+	}
+
+	switch {
+	case final.Errors.VerificationMismatches > 0:
 		final.Verdict = report.FAIL
-		final.Errors.VerificationMismatches = outcome.Mismatches
-	default:
-		final.Verdict = report.PASS
+		final.AbortReason = ""
+	case final.AbortReason != "":
+		final.Verdict = report.ABORT
 	}
 }
 

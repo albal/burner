@@ -239,11 +239,14 @@ type Machine struct {
 	Root    string
 	Bin     string
 	actions string // log written by the end-of-Run action stand-ins
+	calls   string // log written by stand-ins that record their calls
 	t       *testing.T
 }
 
-// NewMachine creates a fake machine with an empty kernel command line and only
-// the end-of-Run action stand-ins (poweroff, reboot, halt) installed.
+// NewMachine creates a fake machine with an empty kernel command line, 4 GiB
+// of free RAM in /proc/meminfo, no EDAC, the end-of-Run action stand-ins
+// (poweroff, reboot, halt) and passing RAM tool stand-ins (stressapptest,
+// memtester) installed. Tests replace any of these as they need.
 func NewMachine(t *testing.T) *Machine {
 	t.Helper()
 	base := t.TempDir()
@@ -251,16 +254,52 @@ func NewMachine(t *testing.T) *Machine {
 		Root:    filepath.Join(base, "root"),
 		Bin:     filepath.Join(base, "bin"),
 		actions: filepath.Join(base, "end-of-run-actions"),
+		calls:   filepath.Join(base, "tool-calls"),
 		t:       t,
 	}
 	if err := os.MkdirAll(m.Bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	m.SetCmdline("BOOT_IMAGE=/vmlinuz")
+	m.SetFreeRAM(4096)
 	for _, action := range []string{"poweroff", "reboot", "halt"} {
 		m.InstallTool(action, StandInEndOfRunAction())
 	}
+	m.InstallTool("stressapptest", StandInStressapptestPass())
+	m.InstallTool("memtester", StandInMemtesterPass())
 	return m
+}
+
+// SetFreeRAM writes a /proc/meminfo whose MemAvailable is mb MiB.
+func (m *Machine) SetFreeRAM(mb int) {
+	m.t.Helper()
+	m.WriteFile("/proc/meminfo", fmt.Sprintf(
+		"MemTotal:       %8d kB\nMemFree:        %8d kB\nMemAvailable:   %8d kB\nBuffers:            2048 kB\n",
+		2*mb*1024, mb*1024-4096, mb*1024))
+}
+
+// ToolCalls returns the calls of a stand-in tool that records them (see
+// StandInStressapptestPass and friends), in order, each as its arguments
+// joined by spaces.
+func (m *Machine) ToolCalls(name string) []string {
+	m.t.Helper()
+	data, err := os.ReadFile(m.calls)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	var calls []string
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSuffix(line, "\n")
+		if args, ok := strings.CutPrefix(line, name+" "); ok {
+			calls = append(calls, args)
+		} else if line == name {
+			calls = append(calls, "")
+		}
+	}
+	return calls
 }
 
 // EndOfRunActions returns the end-of-Run actions the controller took, in
@@ -341,6 +380,7 @@ func (m *Machine) StartController(timeout time.Duration, args ...string) *Contro
 	cmd.Env = append(os.Environ(),
 		"PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin",
 		"BURNER_TESTPOINT_ACTIONS="+m.actions,
+		"BURNER_TESTPOINT_CALLS="+m.calls,
 	)
 	out := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = out, out

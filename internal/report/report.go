@@ -140,6 +140,33 @@ type Final struct {
 	ElapsedSeconds float64     `json:"elapsed_seconds"`
 	Warnings       []string    `json:"warnings"`
 	Injected       bool        `json:"injected"`
+	// RAM describes the RAM verification stage; absent if the Profile has
+	// none.
+	RAM *RAM `json:"ram,omitempty"`
+	// FirstFailingAddress is where RAM verification first found a fault;
+	// absent if it found none or the tool did not say where.
+	FirstFailingAddress *FailingAddress `json:"first_failing_address,omitempty"`
+}
+
+// FailingAddress is where a RAM tool found a fault, in whichever forms the
+// tool gave it. A form the tool did not give is absent.
+type FailingAddress struct {
+	Tool string `json:"tool"` // "stressapptest" or "memtester"
+	// PhysicalAddress is the physical memory address, the one that maps to a
+	// DIMM.
+	PhysicalAddress string `json:"physical_address,omitempty"`
+	// VirtualAddress is the address in the tool's own address space.
+	VirtualAddress string `json:"virtual_address,omitempty"`
+	// BufferOffset is the offset into the tool's test buffer (memtester):
+	// neither a physical nor a virtual address.
+	BufferOffset string `json:"buffer_offset,omitempty"`
+}
+
+// RAM is what the RAM verification stage tested.
+type RAM struct {
+	// TestedMB is how much RAM, in MiB, each RAM tool tested: the Profile's
+	// share of the machine's free RAM.
+	TestedMB int `json:"tested_mb"`
 }
 
 // ErrorCounts are the error counters in a final Report.
