@@ -46,3 +46,13 @@ func StandInStressNGError() string {
 exit 1
 `
 }
+
+// StandInEndOfRunAction imitates poweroff, reboot or halt: instead of acting
+// on the machine it appends its own name and arguments, one line per call, to
+// $BURNER_TESTPOINT_ACTIONS, which Machine.EndOfRunActions reads. Every new
+// Machine has it installed as poweroff, reboot and halt.
+func StandInEndOfRunAction() string {
+	return `echo "$(basename "$0")${*:+ $*}" >> "$BURNER_TESTPOINT_ACTIONS"
+exit 0
+`
+}

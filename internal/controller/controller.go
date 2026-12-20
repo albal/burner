@@ -3,12 +3,16 @@
 package controller
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
 	"io"
+	"os/exec"
 	"time"
 
+	"github.com/albal/burner/internal/profile"
 	"github.com/albal/burner/internal/report"
 	"github.com/albal/burner/internal/stressng"
 	"github.com/albal/burner/internal/sysroot"
@@ -21,20 +25,9 @@ type Config struct {
 	Log  io.Writer    // human-readable progress
 }
 
-// profile is the hard-coded minimal Profile until Profiles are loaded from
-// TOML.
-type profile struct {
-	report.ProfileRef
-	CPU stressng.CPU
-}
-
-var minimalProfile = profile{
-	ProfileRef: report.ProfileRef{Name: "minimal", Version: "0"},
-	CPU:        stressng.CPU{Timeout: 60 * time.Second},
-}
-
 // Run performs one Run and returns the process exit code: 0 when the Run
-// reached a Verdict and its Reports were delivered, non-zero otherwise.
+// reached a Verdict, its Reports were delivered and the end-of-Run action was
+// taken; non-zero otherwise.
 func Run(ctx context.Context, cfg Config) int {
 	logf := func(format string, args ...any) { fmt.Fprintf(cfg.Log, "burner: "+format+"\n", args...) }
 
@@ -50,7 +43,16 @@ func Run(ctx context.Context, cfg Config) int {
 	}
 	sender := &sender{baseURL: reportURL}
 
-	p := minimalProfile
+	selector, _ := cmdline.Get("profile")
+	p, profileErr := profile.Select(ctx, selector)
+	ref := report.ProfileRef{Name: p.Name, Version: p.Version}
+	if profileErr != nil {
+		// The Run still reports, and ends, under default settings, saying which
+		// Profile was asked for.
+		ref = report.ProfileRef{Name: cmp.Or(selector, profile.Default)}
+		p.Heartbeat = profile.DefaultHeartbeat
+		p.EndOfRun = profile.PowerOff
+	}
 	runID := newRunID()
 	start := time.Now()
 	envelope := func(kind report.Kind) report.Envelope {
@@ -59,29 +61,29 @@ func Run(ctx context.Context, cfg Config) int {
 			Kind:          kind,
 			RunID:         runID,
 			SentAt:        time.Now().UTC(),
-			Profile:       p.ProfileRef,
+			Profile:       ref,
 		}
 	}
-	logf("Run %s with Profile %s v%s, reporting to %s", runID, p.Name, p.Version, reportURL)
+	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, reportURL)
 
-	if err := sender.send(ctx, report.Started{Envelope: envelope(report.KindStarted)}); err != nil {
+	if err := sender.send(ctx, report.Started{
+		Envelope: envelope(report.KindStarted),
+		Heartbeat: report.HeartbeatSettings{
+			IntervalSeconds: p.Heartbeat.Interval.Seconds(),
+			Missed:          p.Heartbeat.Missed,
+		},
+	}); err != nil {
 		logf("delivering started Report: %v", err)
 		return 1
 	}
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
-	outcome, err := stressng.RunCPU(ctx, p.CPU)
-	switch {
-	case err != nil:
-		logf("%v\n%s", err, outcome.Output)
+	if profileErr != nil {
+		logf("%v", profileErr)
 		final.Verdict = report.ABORT
-		final.Warnings = append(final.Warnings, fmt.Sprintf("CPU verification did not complete: %v", err))
-	case outcome.Mismatches > 0:
-		logf("stress-ng reported %d verification mismatch(es)\n%s", outcome.Mismatches, outcome.Output)
-		final.Verdict = report.FAIL
-		final.Errors.VerificationMismatches = outcome.Mismatches
-	default:
-		final.Verdict = report.PASS
+		final.AbortReason = profileErr.Error()
+	} else {
+		runTests(ctx, p, &final, logf)
 	}
 
 	final.Envelope = envelope(report.KindFinal)
@@ -91,7 +93,39 @@ func Run(ctx context.Context, cfg Config) int {
 		logf("delivering final Report: %v", err)
 		return 1
 	}
+
+	if err := endOfRun(ctx, p.EndOfRun); err != nil {
+		logf("end-of-Run action %s: %v", p.EndOfRun, err)
+		return 1
+	}
 	return 0
+}
+
+// endOfRun takes the end-of-Run action by running the command of the same name
+// (poweroff, reboot or halt) from PATH.
+func endOfRun(ctx context.Context, action profile.EndOfRun) error {
+	out, err := exec.CommandContext(ctx, string(action)).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+// runTests runs the Profile's tests and records the Verdict in final.
+func runTests(ctx context.Context, p profile.Profile, final *report.Final, logf func(string, ...any)) {
+	outcome, err := stressng.RunCPU(ctx, stressng.CPU{Timeout: p.CPU.Duration.Duration})
+	switch {
+	case err != nil:
+		logf("%v\n%s", err, outcome.Output)
+		final.Verdict = report.ABORT
+		final.AbortReason = fmt.Sprintf("CPU verification did not complete: %v", err)
+	case outcome.Mismatches > 0:
+		logf("stress-ng reported %d verification mismatch(es)\n%s", outcome.Mismatches, outcome.Output)
+		final.Verdict = report.FAIL
+		final.Errors.VerificationMismatches = outcome.Mismatches
+	default:
+		final.Verdict = report.PASS
+	}
 }
 
 // newRunID returns a random (version 4) UUID.

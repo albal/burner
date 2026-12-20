@@ -186,22 +186,46 @@ func (c *Collector) OnlyRun(t *testing.T) []Report {
 // (/proc, /sys, ...) and a directory of stand-in tools that is put first on
 // the controller's PATH.
 type Machine struct {
-	Root string
-	Bin  string
-	t    *testing.T
+	Root    string
+	Bin     string
+	actions string // log written by the end-of-Run action stand-ins
+	t       *testing.T
 }
 
-// NewMachine creates a fake machine with an empty kernel command line and no
-// tools installed.
+// NewMachine creates a fake machine with an empty kernel command line and only
+// the end-of-Run action stand-ins (poweroff, reboot, halt) installed.
 func NewMachine(t *testing.T) *Machine {
 	t.Helper()
 	base := t.TempDir()
-	m := &Machine{Root: filepath.Join(base, "root"), Bin: filepath.Join(base, "bin"), t: t}
+	m := &Machine{
+		Root:    filepath.Join(base, "root"),
+		Bin:     filepath.Join(base, "bin"),
+		actions: filepath.Join(base, "end-of-run-actions"),
+		t:       t,
+	}
 	if err := os.MkdirAll(m.Bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	m.SetCmdline("BOOT_IMAGE=/vmlinuz")
+	for _, action := range []string{"poweroff", "reboot", "halt"} {
+		m.InstallTool(action, StandInEndOfRunAction())
+	}
 	return m
+}
+
+// EndOfRunActions returns the end-of-Run actions the controller took, in
+// order, as recorded by StandInEndOfRunAction: the command name followed by
+// any arguments, e.g. "poweroff".
+func (m *Machine) EndOfRunActions() []string {
+	m.t.Helper()
+	data, err := os.ReadFile(m.actions)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
 // WriteFile writes a system file on the fake machine, e.g.
@@ -245,7 +269,10 @@ func (m *Machine) RunController(timeout time.Duration) Result {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, controllerBin, "-root", m.Root)
-	cmd.Env = append(os.Environ(), "PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	cmd.Env = append(os.Environ(),
+		"PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin",
+		"BURNER_TESTPOINT_ACTIONS="+m.actions,
+	)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
