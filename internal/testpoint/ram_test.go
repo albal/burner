@@ -162,3 +162,23 @@ func assertToolCalls(t *testing.T, m *Machine, tool string, want ...string) {
 		}
 	}
 }
+
+func TestBuiltInProfilesVerifyRAM(t *testing.T) {
+	for _, name := range []string{"quick", "standard", "burn-in"} {
+		t.Run(name, func(t *testing.T) {
+			collector := StartCollector(t)
+			machine := NewMachine(t)
+			machine.InstallTool("stress-ng", StandInStressNGPass())
+
+			final := runToFinal(t, machine, collector, name)
+
+			if final.Verdict != "PASS" {
+				t.Errorf("final Verdict %q, want PASS", final.Verdict)
+			}
+			if calls := machine.ToolCalls("stressapptest"); len(calls) != 1 {
+				t.Errorf("stressapptest calls %q, want one", calls)
+			}
+			assertJSON(t, final, "ram.tested_mb", 3686.0) // 90% of 4096 MiB free
+		})
+	}
+}

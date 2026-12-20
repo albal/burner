@@ -1,6 +1,7 @@
-# burn-in: extended stability, 8 hours or more.
+# burn-in: extended stability, 8 hours or more. memtester's single loop takes
+# longer the more RAM the machine has.
 name = "burn-in"
-version = "1"
+version = "2"
 end_of_run = "poweroff"
 
 [heartbeat]
@@ -8,4 +9,12 @@ interval = "30s"
 missed = 3
 
 [cpu]
-duration = "8h"
+duration = "4h"
+
+[ram]
+free_percent = 90
+stressapptest = "4h"
+memtester_loops = 1
+
+[ecc]
+corrected_threshold = 0

@@ -1,6 +1,6 @@
 # quick: a fast CPU + RAM screen, about 10 minutes.
 name = "quick"
-version = "1"
+version = "2"
 end_of_run = "poweroff"
 
 [heartbeat]
@@ -8,4 +8,11 @@ interval = "30s"
 missed = 3
 
 [cpu]
-duration = "10m"
+duration = "6m"
+
+[ram]
+free_percent = 90
+stressapptest = "4m"
+
+[ecc]
+corrected_threshold = 0

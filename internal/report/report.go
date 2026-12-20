@@ -155,7 +155,7 @@ type Final struct {
 // expose them (non-ECC RAM, ECC disabled, no EDAC driver) Exposed is false and
 // there are no counts: unknown, not zero.
 type ECC struct {
-	Exposed      bool `json:"exposed"`
+	Exposed bool `json:"exposed"`
 	*ECCCounts
 }
 
