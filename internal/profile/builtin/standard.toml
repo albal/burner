@@ -1,0 +1,11 @@
+# standard: the default lane check, about 1 hour.
+name = "standard"
+version = "1"
+end_of_run = "poweroff"
+
+[heartbeat]
+interval = "30s"
+missed = 3
+
+[cpu]
+duration = "1h"

@@ -50,12 +50,24 @@ type ProfileRef struct {
 // Started is sent when a Run begins.
 type Started struct {
 	Envelope
+	// Heartbeat tells the Collector when to give up on the Run.
+	Heartbeat HeartbeatSettings `json:"heartbeat"`
+}
+
+// HeartbeatSettings are a Run's Heartbeat interval and how many Heartbeats
+// the Collector may miss before it gives the Run an ABORT Verdict.
+type HeartbeatSettings struct {
+	IntervalSeconds float64 `json:"interval_seconds"`
+	Missed          int     `json:"missed"`
 }
 
 // Final is sent when a Run reaches its Verdict.
 type Final struct {
 	Envelope
-	Verdict        Verdict     `json:"verdict"`
+	Verdict Verdict `json:"verdict"`
+	// AbortReason says why the Run could not reach a PASS or FAIL Verdict;
+	// set only when Verdict is ABORT.
+	AbortReason    string      `json:"abort_reason,omitempty"`
 	Errors         ErrorCounts `json:"errors"`
 	ElapsedSeconds float64     `json:"elapsed_seconds"`
 	Warnings       []string    `json:"warnings"`
