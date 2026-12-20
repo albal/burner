@@ -149,7 +149,7 @@ func newDestination(cfg Config, cmdline sysroot.Cmdline, logf func(string, ...an
 	reportURL, _ := cmdline.Get("report_url")
 	if reportURL == "" {
 		dir, _ := cmdline.Get("report_dir")
-		return newUSBWriter(cfg.Root, cmp.Or(dir, DefaultReportDir))
+		return newUSBWriter(cfg.Root, cmp.Or(dir, DefaultReportDir)), nil
 	}
 	var caPEM []byte
 	if caPath, _ := cmdline.Get("report_ca"); caPath != "" {

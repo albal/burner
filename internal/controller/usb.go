@@ -25,12 +25,11 @@ type usbWriter struct {
 	dir         string // the same directory under the system-files root
 }
 
-func newUSBWriter(root sysroot.Root, machinePath string) (*usbWriter, error) {
-	dir := filepath.Join(string(root), filepath.FromSlash(machinePath))
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("no report_url= and no USB Report partition mounted at %s", machinePath)
-	}
-	return &usbWriter{machinePath: machinePath, dir: dir}, nil
+// newUSBWriter returns a usbWriter for the partition mounted at machinePath.
+// A partition that is missing (e.g. booted from CD-ROM) fails each delivery,
+// so the Run still runs and ends on the halt screen showing its Verdict.
+func newUSBWriter(root sysroot.Root, machinePath string) *usbWriter {
+	return &usbWriter{machinePath: machinePath, dir: filepath.Join(string(root), filepath.FromSlash(machinePath))}
 }
 
 func (u *usbWriter) String() string { return "the USB Report partition at " + u.machinePath }
@@ -41,6 +40,9 @@ func (u *usbWriter) deliver(_ context.Context, kind report.Kind, msg any) error 
 	body, err := json.MarshalIndent(msg, "", "  ")
 	if err != nil {
 		return err
+	}
+	if fi, err := os.Stat(u.dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("no USB Report partition mounted at %s", u.machinePath)
 	}
 	runDir := filepath.Join(u.dir, runIDOf(msg))
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
