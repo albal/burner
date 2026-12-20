@@ -3,6 +3,7 @@ package testpoint
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"strings"
 )
 
@@ -21,6 +22,7 @@ type SMBIOS struct {
 	BIOSVendor   string // bios_vendor
 	BIOSVersion  string // bios_version
 	BIOSDate     string // bios_date
+	ChassisType  int    // chassis_type (DSP0134 code, e.g. 3 desktop, 10 notebook); 0 leaves it out
 
 	// /sys/firmware/dmi/tables/DMI
 	Processors    []SMBIOSProcessor    // type 4 structures
@@ -59,6 +61,9 @@ func (m *Machine) SetSMBIOS(s SMBIOS) {
 		if value != "" {
 			m.WriteFile("/sys/class/dmi/id/"+name, strings.TrimRight(value, "\n")+"\n")
 		}
+	}
+	if s.ChassisType != 0 {
+		m.WriteFile("/sys/class/dmi/id/chassis_type", fmt.Sprintf("%d\n", s.ChassisType))
 	}
 	if len(s.Processors)+len(s.MemoryDevices) > 0 {
 		m.WriteFile("/sys/firmware/dmi/tables/DMI", string(s.table()))

@@ -10,6 +10,7 @@ import (
 	"math"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +45,19 @@ var (
 	Mixed = Stressors{"--cpu", "0", "--cpu-method", "all", "--cacheline", "0", "--stream", "0",
 		"--vm", "2", "--vm-bytes", "25%", "--vm-method", "all"}
 )
+
+// WithInstances returns the stressors with every "one per online CPU"
+// instance count (0) replaced by n, for a run at part load. Stressors with a
+// fixed count (e.g. "--vm 2") keep it.
+func (s Stressors) WithInstances(n int) Stressors {
+	out := slices.Clone(s)
+	for i := 1; i < len(out); i++ {
+		if out[i] == "0" && strings.HasPrefix(out[i-1], "--") {
+			out[i] = strconv.Itoa(n)
+		}
+	}
+	return out
+}
 
 // CPU describes a CPU verification run.
 type CPU struct {

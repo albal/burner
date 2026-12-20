@@ -28,6 +28,26 @@ func (m *Machine) SetCPUFreqKHz(cpu, khz int) {
 	m.WriteFile(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu), fmt.Sprintf("%d\n", khz))
 }
 
+// SetOnlineCPUs writes /sys/devices/system/cpu/online, the kernel's range
+// list of online CPUs, e.g. "0-7" or "0-3,6".
+func (m *Machine) SetOnlineCPUs(list string) {
+	m.t.Helper()
+	m.WriteFile("/sys/devices/system/cpu/online", list+"\n")
+}
+
+// AddPowerSupply adds a power supply under /sys/class/power_supply/<name>:
+// type is e.g. "Battery" or "Mains"; scope ("System", "Device") is written
+// only if not empty, as drivers that do not set it leave it out.
+func (m *Machine) AddPowerSupply(name, typ, scope string) {
+	m.t.Helper()
+	dir := "/sys/class/power_supply/" + name + "/"
+	m.WriteFile(dir+"type", typ+"\n")
+	m.WriteFile(dir+"present", "1\n")
+	if scope != "" {
+		m.WriteFile(dir+"scope", scope+"\n")
+	}
+}
+
 // SetLockdown writes /sys/kernel/security/lockdown; the bracketed mode is the
 // active one, e.g. "none [integrity] confidentiality".
 func (m *Machine) SetLockdown(modes string) {

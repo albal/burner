@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/albal/burner/internal/inventory"
@@ -219,10 +221,16 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		}
 	}
 
+	var rampUp []int
+	if by := inventory.DetectLaptop(root); len(by) > 0 {
+		logf("laptop (%s): heavy workloads ramp up in steps", strings.Join(by, ", "))
+		rampUp = rampUpSteps(root)
+	}
+
 	planned := p.CPU.Duration.Duration
 	var outcome stressng.Outcome
 	err := tests.run("cpu", "stress-ng", planned, planned, func(ctx context.Context) (err error) {
-		outcome, err = runWorkloads(ctx, p.CPU.Workloads, planned)
+		outcome, err = runWorkloads(ctx, p.CPU.Workloads, planned, rampUp)
 		return err
 	})
 	if err == nil && p.Inject {
@@ -301,18 +309,52 @@ var workloadStressors = map[profile.Workload]stressng.Stressors{
 	profile.Mixed:   stressng.Mixed,
 }
 
+// heavyWorkloads are the workloads that draw the most power and heat (AVX
+// and wider SIMD): on a laptop they ramp up in steps.
+var heavyWorkloads = map[profile.Workload]bool{profile.FPSIMD: true}
+
+// rampUpPercents are the steps of a stepped ramp-up, as shares of the online
+// CPUs loaded, before full load.
+var rampUpPercents = []int{25, 50, 75}
+
+// rampUpSteps returns the instance counts of a stepped ramp-up on this
+// machine: rampUpPercents of its online CPUs, at least one each.
+func rampUpSteps(root sysroot.Root) []int {
+	cpus := cmp.Or(inventory.OnlineCPUs(root), runtime.NumCPU())
+	steps := make([]int, len(rampUpPercents))
+	for i, pct := range rampUpPercents {
+		steps[i] = max(1, (cpus*pct+99)/100)
+	}
+	return steps
+}
+
 // runWorkloads runs the workloads one after another, sharing the duration
 // equally, and adds up their mismatches. It stops at the first workload that
 // cannot complete.
-func runWorkloads(ctx context.Context, workloads []profile.Workload, duration time.Duration) (stressng.Outcome, error) {
+//
+// A heavy workload with rampUp steps runs once at each step's instance count
+// and then at full load, its share of the duration split equally between
+// them.
+func runWorkloads(ctx context.Context, workloads []profile.Workload, duration time.Duration, rampUp []int) (stressng.Outcome, error) {
 	var total stressng.Outcome
 	share := duration / time.Duration(len(workloads))
 	for _, w := range workloads {
-		o, err := stressng.RunCPU(ctx, stressng.CPU{Stressors: workloadStressors[w], Timeout: share})
-		total.Mismatches += o.Mismatches
-		total.Output += o.Output
-		if err != nil {
-			return total, fmt.Errorf("%s workload: %w", w, err)
+		runs := []stressng.CPU{{Stressors: workloadStressors[w], Timeout: share}}
+		if heavyWorkloads[w] && len(rampUp) > 0 {
+			step := share / time.Duration(len(rampUp)+1)
+			runs = runs[:0]
+			for _, n := range rampUp {
+				runs = append(runs, stressng.CPU{Stressors: workloadStressors[w].WithInstances(n), Timeout: step})
+			}
+			runs = append(runs, stressng.CPU{Stressors: workloadStressors[w], Timeout: step})
+		}
+		for _, run := range runs {
+			o, err := stressng.RunCPU(ctx, run)
+			total.Mismatches += o.Mismatches
+			total.Output += o.Output
+			if err != nil {
+				return total, fmt.Errorf("%s workload: %w", w, err)
+			}
 		}
 	}
 	return total, nil
