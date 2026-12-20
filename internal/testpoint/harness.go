@@ -278,6 +278,40 @@ func (m *Machine) SetFreeRAM(mb int) {
 		2*mb*1024, mb*1024-4096, mb*1024))
 }
 
+// EDAC is one EDAC memory controller's error counters, as Linux exposes them
+// under /sys/devices/system/edac/mc/mc<N>/.
+type EDAC struct {
+	Corrected, Uncorrected int
+}
+
+func edacDir(mc int) string { return fmt.Sprintf("/sys/devices/system/edac/mc/mc%d", mc) }
+
+// SetEDAC exposes EDAC memory controller mc with the given counters, as a
+// machine with ECC RAM and an EDAC driver loaded does. A new Machine has no
+// EDAC.
+func (m *Machine) SetEDAC(mc int, c EDAC) {
+	m.t.Helper()
+	dir := edacDir(mc)
+	m.WriteFile(dir+"/mc_name", fmt.Sprintf("Skylake Socket#0 IMC#%d\n", mc))
+	m.WriteFile(dir+"/ce_count", fmt.Sprintf("%d\n", c.Corrected))
+	m.WriteFile(dir+"/ue_count", fmt.Sprintf("%d\n", c.Uncorrected))
+	m.WriteFile(dir+"/ce_noinfo_count", "0\n")
+	m.WriteFile(dir+"/ue_noinfo_count", "0\n")
+	m.WriteFile(dir+"/dimm0/dimm_label", fmt.Sprintf("CPU_SrcID#0_MC#%d_Chan#0_DIMM#0\n", mc))
+	m.WriteFile(dir+"/dimm0/dimm_location", "channel 0 slot 0 \n")
+	m.WriteFile(dir+"/dimm0/dimm_ce_count", fmt.Sprintf("%d\n", c.Corrected))
+	m.WriteFile(dir+"/dimm0/dimm_ue_count", fmt.Sprintf("%d\n", c.Uncorrected))
+}
+
+// SetEDACScript returns shell commands that change EDAC memory controller
+// mc's counters (set up by SetEDAC) to c. Prefix a stand-in tool with it to
+// make errors occur during a Run.
+func (m *Machine) SetEDACScript(mc int, c EDAC) string {
+	dir := filepath.Join(m.Root, filepath.FromSlash(edacDir(mc)))
+	return fmt.Sprintf("echo %d > '%s/ce_count'\necho %d > '%s/ue_count'\necho %d > '%s/dimm0/dimm_ce_count'\necho %d > '%s/dimm0/dimm_ue_count'\n",
+		c.Corrected, dir, c.Uncorrected, dir, c.Corrected, dir, c.Uncorrected, dir)
+}
+
 // ToolCalls returns the calls of a stand-in tool that records them (see
 // StandInStressapptestPass and friends), in order, each as its arguments
 // joined by spaces.

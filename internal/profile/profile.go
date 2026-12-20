@@ -40,6 +40,15 @@ type Profile struct {
 	CPU       CPU       `toml:"cpu"`
 	// RAM is the RAM verification stage; nil if the Profile has no [ram].
 	RAM *RAM `toml:"ram"`
+	ECC ECC  `toml:"ecc"`
+}
+
+// ECC sets the Verdict rule for ECC memory errors counted during a Run. Any
+// uncorrected error is a FAIL whatever the threshold.
+type ECC struct {
+	// CorrectedThreshold is how many corrected errors a Run tolerates; more
+	// is a FAIL. Default 0.
+	CorrectedThreshold int `toml:"corrected_threshold"`
 }
 
 // Heartbeat sets how often a Run sends Heartbeats and how many a Collector may
@@ -139,6 +148,9 @@ func (p Profile) validate() error {
 	}
 	if p.CPU.Duration.Duration < time.Second {
 		errs = append(errs, errors.New("cpu.duration must be at least 1s"))
+	}
+	if p.ECC.CorrectedThreshold < 0 {
+		errs = append(errs, errors.New("ecc.corrected_threshold must not be negative"))
 	}
 	if r := p.RAM; r != nil {
 		if r.FreePercent < 1 || r.FreePercent > MaxFreePercent {

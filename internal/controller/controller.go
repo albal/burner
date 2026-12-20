@@ -144,6 +144,7 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 // any stage could not complete, else PASS.
 func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, logf func(string, ...any)) {
 	final.Verdict = report.PASS
+	eccWatch := startECCWatch(root, logf)
 	abort := func(reason string) {
 		if final.AbortReason == "" {
 			final.AbortReason = reason
@@ -167,8 +168,10 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		}
 	}
 
+	eccFailed := eccWatch.finish(p.ECC, final)
+
 	switch {
-	case final.Errors.VerificationMismatches > 0:
+	case final.Errors.VerificationMismatches > 0, eccFailed:
 		final.Verdict = report.FAIL
 		final.AbortReason = ""
 	case final.AbortReason != "":

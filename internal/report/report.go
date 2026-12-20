@@ -146,6 +146,32 @@ type Final struct {
 	// FirstFailingAddress is where RAM verification first found a fault;
 	// absent if it found none or the tool did not say where.
 	FirstFailingAddress *FailingAddress `json:"first_failing_address,omitempty"`
+	// ECC is the machine's ECC memory error counts; absent if the Run did
+	// not get as far as reading them.
+	ECC *ECC `json:"ecc,omitempty"`
+}
+
+// ECC is a Run's ECC memory error counts from EDAC. If the machine does not
+// expose them (non-ECC RAM, ECC disabled, no EDAC driver) Exposed is false and
+// there are no counts: unknown, not zero.
+type ECC struct {
+	Exposed      bool `json:"exposed"`
+	*ECCCounts
+}
+
+// ECCCounts are the ECC error counts of a machine that exposes them.
+type ECCCounts struct {
+	// Corrected and Uncorrected count the errors during the Run: between
+	// the start and the end of its tests.
+	Corrected   int `json:"corrected"`
+	Uncorrected int `json:"uncorrected"`
+	// CorrectedBeforeRun and UncorrectedBeforeRun count the errors since
+	// boot, before the Run's tests started.
+	CorrectedBeforeRun   int `json:"corrected_before_run"`
+	UncorrectedBeforeRun int `json:"uncorrected_before_run"`
+	// CorrectedThreshold is the Profile's threshold: more corrected errors
+	// during the Run is a FAIL.
+	CorrectedThreshold int `json:"corrected_threshold"`
 }
 
 // FailingAddress is where a RAM tool found a fault, in whichever forms the
