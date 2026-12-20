@@ -21,9 +21,9 @@ import (
 	"github.com/albal/burner/internal/telemetry"
 )
 
-// Config is everything the controller takes from its environment besides the
+// Options is everything the controller takes from its environment besides the
 // tools on PATH.
-type Config struct {
+type Options struct {
 	Root    sysroot.Root // system-files root; "/" on a real machine
 	Log     io.Writer    // human-readable progress
 	Console io.Writer    // the machine's screen, for the halt screen
@@ -49,15 +49,15 @@ var ErrOperatorStop = errors.New("operator stop")
 // ends with an ABORT Verdict whose abort_reason is ctx's cancellation cause.
 // The final Report is still delivered (with the usual retries) and the
 // end-of-Run action still taken.
-func Run(ctx context.Context, cfg Config) int {
-	logf := func(format string, args ...any) { fmt.Fprintf(cfg.Log, "burner: "+format+"\n", args...) }
+func Run(ctx context.Context, opts Options) int {
+	logf := func(format string, args ...any) { fmt.Fprintf(opts.Log, "burner: "+format+"\n", args...) }
 
-	cmdline, err := cfg.Root.Cmdline()
+	cmdline, err := opts.Root.Cmdline()
 	if err != nil {
 		logf("reading kernel command line: %v", err)
 		return ExitError
 	}
-	dest, err := newDestination(cfg, cmdline, logf)
+	dest, err := newDestination(opts, cmdline, logf)
 	if err != nil {
 		logf("%v", err)
 		return ExitError
@@ -74,7 +74,7 @@ func Run(ctx context.Context, cfg Config) int {
 		p.EndOfRun = profile.PowerOff
 	}
 	runID := newRunID()
-	machineID := inventory.ReadMachineID(cfg.Root)
+	machineID := inventory.ReadMachineID(opts.Root)
 	start := time.Now()
 	envelope := func(kind report.Kind) report.Envelope {
 		return report.Envelope{
@@ -88,7 +88,7 @@ func Run(ctx context.Context, cfg Config) int {
 		}
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, dest)
-	screen := newProgressScreen(cfg.Console, runID, ref, start)
+	screen := newProgressScreen(opts.Console, runID, ref, start)
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
 	heartbeatSettings := report.HeartbeatSettings{
@@ -100,7 +100,7 @@ func Run(ctx context.Context, cfg Config) int {
 	// Report.
 	started := report.Started{
 		Envelope:  envelope(report.KindStarted),
-		Inventory: inventory.Read(cfg.Root),
+		Inventory: inventory.Read(opts.Root),
 		Heartbeat: heartbeatSettings,
 	}
 	if err := dest.deliver(ctx, report.KindStarted, started); err != nil {
@@ -114,7 +114,7 @@ func Run(ctx context.Context, cfg Config) int {
 		final.AbortReason = profileErr.Error()
 	} else {
 		onProgress := func(progress report.Progress, heartbeat bool) {
-			tel := telemetry.Read(cfg.Root)
+			tel := telemetry.Read(opts.Root)
 			screen.show(progress, tel)
 			if !heartbeat {
 				return
@@ -130,8 +130,8 @@ func Run(ctx context.Context, cfg Config) int {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
-		if rampUp, ok := laptopSafety(cfg.Root, p, attended(p, dest), &final, screen, logf); ok {
-			runTests(ctx, cfg.Root, p, rampUp, &final, onProgress, logf)
+		if rampUp, ok := laptopSafety(opts.Root, p, attended(p, dest), &final, screen, logf); ok {
+			runTests(ctx, opts.Root, p, rampUp, &final, onProgress, logf)
 		}
 	}
 
@@ -146,7 +146,7 @@ func Run(ctx context.Context, cfg Config) int {
 	screen.verdict(final.Verdict, final.AbortReason)
 	if err := dest.deliver(ctx, report.KindFinal, final); err != nil {
 		logf("delivering final Report: %v; halting", err)
-		showHalt(cfg.Console, final.Verdict, runID, dest)
+		showHalt(opts.Console, final.Verdict, runID, dest)
 		// Halt, whatever the Profile's end-of-Run action, so the Verdict stays
 		// on screen.
 		if err := endOfRun(ctx, profile.Halt); err != nil {
@@ -185,20 +185,20 @@ type destination interface {
 // newDestination chooses where Reports go: the Collector at report_url= if it
 // is given, else the USB Report partition mounted at report_dir= (default
 // DefaultReportDir).
-func newDestination(cfg Config, cmdline sysroot.Cmdline, logf func(string, ...any)) (destination, error) {
+func newDestination(opts Options, cmdline sysroot.Cmdline, logf func(string, ...any)) (destination, error) {
 	reportURL, _ := cmdline.Get("report_url")
 	if reportURL == "" {
 		dir, _ := cmdline.Get("report_dir")
-		return newUSBWriter(cfg.Root, cmp.Or(dir, DefaultReportDir)), nil
+		return newUSBWriter(opts.Root, cmp.Or(dir, DefaultReportDir)), nil
 	}
 	var caPEM []byte
 	if caPath, _ := cmdline.Get("report_ca"); caPath != "" {
 		var err error
-		if caPEM, err = cfg.Root.ReadFile(caPath); err != nil {
+		if caPEM, err = opts.Root.ReadFile(caPath); err != nil {
 			return nil, fmt.Errorf("reading report_ca: %w", err)
 		}
 	}
-	return newSender(reportURL, caPEM, cfg.Retry, logf)
+	return newSender(reportURL, caPEM, opts.Retry, logf)
 }
 
 // endOfRun takes the end-of-Run action by running the command of the same name

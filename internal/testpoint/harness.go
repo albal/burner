@@ -79,9 +79,9 @@ type Collector struct {
 }
 
 // CollectorOption configures a reference Collector started by StartCollector.
-type CollectorOption func(*collectorConfig)
+type CollectorOption func(*collectorOptions)
 
-type collectorConfig struct {
+type collectorOptions struct {
 	listen string
 	tls    *TLSFiles
 }
@@ -89,19 +89,19 @@ type collectorConfig struct {
 // OnAddress makes the Collector listen on addr (host:port) instead of a free
 // port, e.g. to bring a Collector up where a controller is already retrying.
 func OnAddress(addr string) CollectorOption {
-	return func(c *collectorConfig) { c.listen = addr }
+	return func(c *collectorOptions) { c.listen = addr }
 }
 
 // WithTLS makes the Collector serve HTTPS with the given certificate and key.
 func WithTLS(files TLSFiles) CollectorOption {
-	return func(c *collectorConfig) { c.tls = &files }
+	return func(c *collectorOptions) { c.tls = &files }
 }
 
 // StartCollector starts the reference Collector, by default on a free local
 // port. It is stopped when the test ends.
 func StartCollector(t *testing.T, opts ...CollectorOption) *Collector {
 	t.Helper()
-	cfg := collectorConfig{listen: "127.0.0.1:0"}
+	cfg := collectorOptions{listen: "127.0.0.1:0"}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -430,8 +430,8 @@ func (m *Machine) InstallTool(name, script string) {
 	}
 }
 
-// Result is how the controller process ended.
-type Result struct {
+// Exit is how the controller process ended.
+type Exit struct {
 	ExitCode int
 	Output   string // combined stdout and stderr (stdout is the console)
 	Console  string // stdout alone: what the machine's screen showed
@@ -440,7 +440,7 @@ type Result struct {
 // RunController runs the controller binary against the fake machine and waits
 // for it to exit (failing the test after timeout). args are extra
 // command-line flags for the controller.
-func (m *Machine) RunController(timeout time.Duration, args ...string) Result {
+func (m *Machine) RunController(timeout time.Duration, args ...string) Exit {
 	m.t.Helper()
 	return m.StartController(timeout, args...).Wait()
 }
@@ -458,7 +458,7 @@ type Controller struct {
 }
 
 // StartController starts the controller binary against the fake machine
-// without waiting for it; call Wait for its Result. It is killed after
+// without waiting for it; call Wait for how it exited. It is killed after
 // timeout.
 func (m *Machine) StartController(timeout time.Duration, args ...string) *Controller {
 	m.t.Helper()
@@ -501,14 +501,14 @@ func (c *Controller) Signal(sig syscall.Signal) {
 }
 
 // Wait waits for the controller to exit and returns how it ended.
-func (c *Controller) Wait() Result {
+func (c *Controller) Wait() Exit {
 	c.m.t.Helper()
 	<-c.done
 	defer c.cancel()
 	if c.ctx.Err() != nil {
 		c.m.t.Fatalf("controller did not exit in time; output:\n%s", c.out.String())
 	}
-	res := Result{Output: c.out.String(), Console: c.stdout.String()}
+	res := Exit{Output: c.out.String(), Console: c.stdout.String()}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(c.err, &exit):

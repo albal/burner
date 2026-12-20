@@ -117,7 +117,7 @@ func summary(f report.Final) string {
 	fmt.Fprintf(&b, "Finished: %s\n", f.SentAt.Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintf(&b, "Elapsed:  %s\n", formatElapsed(f.ElapsedSeconds))
 	if f.Injected {
-		fmt.Fprintf(&b, "Injected: yes (test-only Run; the Verdict is not a real result)\n")
+		fmt.Fprintf(&b, "Injected: yes (test-only Run: its Profile deliberately corrupted a verification result)\n")
 	}
 	fmt.Fprintf(&b, "\nErrors\n  verification mismatches: %d\n", f.Errors.VerificationMismatches)
 	fmt.Fprintf(&b, "ECC:      %s\n", eccSummary(f.ECC))

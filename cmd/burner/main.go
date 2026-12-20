@@ -24,7 +24,7 @@ func main() {
 	retry.Window, retry.InitialBackoff = *retryWindow, *retryBackoff
 
 	ctx := operatorStop()
-	os.Exit(controller.Run(ctx, controller.Config{
+	os.Exit(controller.Run(ctx, controller.Options{
 		Root:    sysroot.Root(*root),
 		Log:     os.Stderr,
 		Console: os.Stdout,
