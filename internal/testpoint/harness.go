@@ -189,6 +189,8 @@ type Machine struct {
 	Root string
 	Bin  string
 	t    *testing.T
+
+	flags []string // extra controller flags, e.g. shortened Heartbeat settings
 }
 
 // NewMachine creates a fake machine with an empty kernel command line and no
@@ -232,6 +234,25 @@ func (m *Machine) InstallTool(name, script string) {
 	}
 }
 
+// SetHeartbeat shortens the controller's Heartbeat interval and
+// missed-Heartbeat timeout so tests need not wait the real 30 s / 90 s.
+func (m *Machine) SetHeartbeat(interval, timeout time.Duration) {
+	m.flags = append(m.flags, "-heartbeat-interval", interval.String(), "-heartbeat-timeout", timeout.String())
+}
+
+// SetCPUDuration shortens how long the controller expects the CPU stress
+// tool to run.
+func (m *Machine) SetCPUDuration(d time.Duration) {
+	m.flags = append(m.flags, "-cpu-duration", d.String())
+}
+
+func (m *Machine) controllerCmd(ctx context.Context) *exec.Cmd {
+	args := append([]string{"-root", m.Root}, m.flags...)
+	cmd := exec.CommandContext(ctx, controllerBin, args...)
+	cmd.Env = append(os.Environ(), "PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	return cmd
+}
+
 // Result is how the controller process ended.
 type Result struct {
 	ExitCode int
@@ -244,8 +265,7 @@ func (m *Machine) RunController(timeout time.Duration) Result {
 	m.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, controllerBin, "-root", m.Root)
-	cmd.Env = append(os.Environ(), "PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	cmd := m.controllerCmd(ctx)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()

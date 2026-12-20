@@ -12,6 +12,7 @@ import (
 	"github.com/albal/burner/internal/report"
 	"github.com/albal/burner/internal/stressng"
 	"github.com/albal/burner/internal/sysroot"
+	"github.com/albal/burner/internal/telemetry"
 )
 
 // Config is everything the controller takes from its environment besides the
@@ -19,18 +20,48 @@ import (
 type Config struct {
 	Root sysroot.Root // system-files root; "/" on a real machine
 	Log  io.Writer    // human-readable progress
+
+	// Overrides of the Profile's settings, for tests; zero keeps the
+	// Profile's value. (Profiles will carry these settings.)
+	HeartbeatInterval time.Duration
+	HeartbeatTimeout  time.Duration // default: 3 missed Heartbeats
+	CPUDuration       time.Duration
 }
+
+// missedHeartbeats is how many Heartbeats a Run may miss before the
+// Collector gives it an ABORT Verdict.
+const missedHeartbeats = 3
 
 // profile is the hard-coded minimal Profile until Profiles are loaded from
 // TOML.
 type profile struct {
 	report.ProfileRef
-	CPU stressng.CPU
+	CPU               stressng.CPU
+	HeartbeatInterval time.Duration
+	HeartbeatTimeout  time.Duration
 }
 
 var minimalProfile = profile{
-	ProfileRef: report.ProfileRef{Name: "minimal", Version: "0"},
-	CPU:        stressng.CPU{Timeout: 60 * time.Second},
+	ProfileRef:        report.ProfileRef{Name: "minimal", Version: "0"},
+	CPU:               stressng.CPU{Timeout: 60 * time.Second},
+	HeartbeatInterval: 30 * time.Second,
+}
+
+// withOverrides applies cfg's test overrides to p.
+func (p profile) withOverrides(cfg Config) profile {
+	if cfg.HeartbeatInterval > 0 {
+		p.HeartbeatInterval = cfg.HeartbeatInterval
+	}
+	if cfg.HeartbeatTimeout > 0 {
+		p.HeartbeatTimeout = cfg.HeartbeatTimeout
+	}
+	if p.HeartbeatTimeout == 0 {
+		p.HeartbeatTimeout = missedHeartbeats * p.HeartbeatInterval
+	}
+	if cfg.CPUDuration > 0 {
+		p.CPU.Timeout = cfg.CPUDuration
+	}
+	return p
 }
 
 // Run performs one Run and returns the process exit code: 0 when the Run
@@ -50,7 +81,7 @@ func Run(ctx context.Context, cfg Config) int {
 	}
 	sender := &sender{baseURL: reportURL}
 
-	p := minimalProfile
+	p := minimalProfile.withOverrides(cfg)
 	runID := newRunID()
 	start := time.Now()
 	envelope := func(kind report.Kind) report.Envelope {
@@ -64,13 +95,35 @@ func Run(ctx context.Context, cfg Config) int {
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, p.Name, p.Version, reportURL)
 
-	if err := sender.send(ctx, report.Started{Envelope: envelope(report.KindStarted)}); err != nil {
+	started := report.Started{
+		Envelope: envelope(report.KindStarted),
+		Heartbeat: report.HeartbeatSettings{
+			IntervalSeconds: p.HeartbeatInterval.Seconds(),
+			TimeoutSeconds:  p.HeartbeatTimeout.Seconds(),
+		},
+	}
+	if err := sender.send(ctx, started); err != nil {
 		logf("delivering started Report: %v", err)
 		return 1
 	}
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
+	stopHeartbeats := startHeartbeats(ctx, p.HeartbeatInterval, func() {
+		hb := report.Heartbeat{
+			Envelope:  envelope(report.KindHeartbeat),
+			Telemetry: telemetry.Read(cfg.Root),
+			Progress: report.Progress{
+				Test:           "cpu",
+				ElapsedSeconds: time.Since(start).Seconds(),
+				PlannedSeconds: p.CPU.Timeout.Seconds(),
+			},
+		}
+		if err := sender.send(ctx, hb); err != nil {
+			logf("delivering Heartbeat: %v", err)
+		}
+	})
 	outcome, err := stressng.RunCPU(ctx, p.CPU)
+	stopHeartbeats()
 	switch {
 	case err != nil:
 		logf("%v\n%s", err, outcome.Output)
@@ -101,4 +154,25 @@ func newRunID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// startHeartbeats calls beat every interval until the returned stop function
+// is called; stop waits for a Heartbeat in flight, so no Heartbeat follows it.
+func startHeartbeats(ctx context.Context, interval time.Duration, beat func()) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				beat()
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }

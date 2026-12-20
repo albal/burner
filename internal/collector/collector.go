@@ -56,7 +56,7 @@ func (c *Collector) postReport(w http.ResponseWriter, r *http.Request) {
 	case !runIDPattern.MatchString(env.RunID):
 		http.Error(w, "missing or invalid run_id", http.StatusBadRequest)
 		return
-	case env.Kind != report.KindStarted && env.Kind != report.KindFinal:
+	case env.Kind != report.KindStarted && env.Kind != report.KindHeartbeat && env.Kind != report.KindFinal:
 		http.Error(w, fmt.Sprintf("unknown Report kind %q", env.Kind), http.StatusBadRequest)
 		return
 	}

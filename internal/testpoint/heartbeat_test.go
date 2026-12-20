@@ -1,0 +1,118 @@
+package testpoint
+
+import (
+	"testing"
+	"time"
+)
+
+// Short Heartbeat settings so tests don't wait the real 30 s / 90 s.
+const (
+	testHeartbeatInterval = 200 * time.Millisecond
+	testHeartbeatTimeout  = 1 * time.Second
+)
+
+// intelMachine is a fake machine with a coretemp hwmon chip, an ACPI thermal
+// zone, two CPUs with cpufreq and readable MSRs, and no kernel lockdown.
+func intelMachine(t *testing.T, c *Collector) *Machine {
+	m := NewMachine(t)
+	m.SetCmdline("BOOT_IMAGE=/vmlinuz report_url=" + c.URL)
+	m.SetHeartbeat(testHeartbeatInterval, testHeartbeatTimeout)
+	m.AddHwmonTemp("hwmon0", "acpitz", "temp1", "", 27800)
+	m.AddHwmonTemp("hwmon1", "coretemp", "temp1", "Package id 0", 45000)
+	m.AddHwmonTemp("hwmon1", "coretemp", "temp2", "Core 0", 43000)
+	m.SetCPUFreqKHz(0, 2400000)
+	m.SetCPUFreqKHz(1, 3100000)
+	m.SetLockdown("[none] integrity confidentiality")
+	m.SetMSR(0, msrThermStatus, 0)
+	m.SetMSR(1, msrThermStatus, 0)
+	return m
+}
+
+// IA32_THERM_STATUS and its bits (Intel SDM vol. 4).
+const (
+	msrThermStatus        = 0x19c
+	thermStatusThermal    = 1 << 0
+	thermStatusPROCHOT    = 1 << 2
+	thermStatusPowerLimit = 1 << 10
+)
+
+func TestHeartbeatsCarryTelemetryAndProgress(t *testing.T) {
+	collector := StartCollector(t)
+	machine := intelMachine(t, collector)
+	machine.InstallTool("stress-ng", StandInStressNGPassAfter(time.Second))
+
+	res := machine.RunController(runTimeout)
+
+	if res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	reports := collector.OnlyRun(t)
+	if reports[0].Kind != "started" || reports[len(reports)-1].Kind != "final" {
+		t.Fatalf("Report kinds %v, want started, heartbeat..., final", kinds(reports))
+	}
+	heartbeats := reports[1 : len(reports)-1]
+	if len(heartbeats) < 2 {
+		t.Fatalf("got %d Heartbeats during a 1 s tool run at a %v interval, want several; kinds %v", len(heartbeats), testHeartbeatInterval, kinds(reports))
+	}
+	for _, hb := range heartbeats {
+		if hb.Kind != "heartbeat" {
+			t.Fatalf("Report kinds %v, want started, heartbeat..., final", kinds(reports))
+		}
+	}
+
+	hb := heartbeats[0]
+	temps := hb.List(t, "telemetry.temperatures")
+	if len(temps) != 3 {
+		t.Fatalf("telemetry.temperatures = %v, want the 3 hwmon sensors", temps)
+	}
+	assertContainsTemp(t, temps, "coretemp", "Package id 0", 45.0)
+	assertContainsTemp(t, temps, "coretemp", "Core 0", 43.0)
+	assertContainsTemp(t, temps, "acpitz", "", 27.8)
+
+	freqs := hb.List(t, "telemetry.frequencies")
+	if len(freqs) != 2 {
+		t.Fatalf("telemetry.frequencies = %v, want one per CPU", freqs)
+	}
+	if f := freqs[0].(map[string]any); f["cpu"] != 0.0 || f["mhz"] != 2400.0 {
+		t.Errorf("frequencies[0] = %v, want cpu 0 at 2400 MHz", f)
+	}
+	if f := freqs[1].(map[string]any); f["cpu"] != 1.0 || f["mhz"] != 3100.0 {
+		t.Errorf("frequencies[1] = %v, want cpu 1 at 3100 MHz", f)
+	}
+
+	for _, flag := range []string{"thermal", "prochot", "power_limit"} {
+		if got := hb.Get(t, "telemetry.throttle."+flag); got != "inactive" {
+			t.Errorf("telemetry.throttle.%s = %v, want inactive", flag, got)
+		}
+	}
+
+	if got := hb.Get(t, "progress.test"); got != "cpu" {
+		t.Errorf("progress.test = %v, want cpu", got)
+	}
+	last := heartbeats[len(heartbeats)-1]
+	if first, last := hb.Get(t, "progress.elapsed_seconds").(float64), last.Get(t, "progress.elapsed_seconds").(float64); !(last > first) {
+		t.Errorf("progress.elapsed_seconds went %v -> %v across Heartbeats, want it to grow", first, last)
+	}
+}
+
+func assertContainsTemp(t *testing.T, temps []any, chip, label string, celsius float64) {
+	t.Helper()
+	for _, x := range temps {
+		m := x.(map[string]any)
+		if m["chip"] == chip && (m["label"] == label || (label == "" && m["label"] == nil)) {
+			if m["celsius"] != celsius {
+				t.Errorf("%s %q: %v °C, want %v", chip, label, m["celsius"], celsius)
+			}
+			return
+		}
+	}
+	t.Errorf("no temperature for %s %q in %v", chip, label, temps)
+}
+
+func kinds(reports []Report) []string {
+	var k []string
+	for _, r := range reports {
+		k = append(k, r.Kind)
+	}
+	return k
+}
