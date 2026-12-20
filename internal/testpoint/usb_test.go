@@ -22,7 +22,7 @@ func TestWithoutReportURLReportsGoToTheUSBReportPartition(t *testing.T) {
 	if final.Verdict != "FAIL" {
 		t.Errorf("final Verdict %q, want FAIL", final.Verdict)
 	}
-	assertProfile(t, final, "quick", "3")
+	assertProfile(t, final, "quick", "4")
 	summary := partition.Summary(t, final.RunID)
 	// quick runs stress-ng once per CPU workload; the stand-in reports one
 	// mismatch each time.

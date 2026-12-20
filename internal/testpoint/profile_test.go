@@ -267,6 +267,6 @@ func TestWithoutProfileTheRunUsesStandard(t *testing.T) {
 		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
 	}
 	for _, r := range collector.OnlyRun(t) {
-		assertProfile(t, r, "standard", "3")
+		assertProfile(t, r, "standard", "4")
 	}
 }
