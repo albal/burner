@@ -12,6 +12,7 @@ import (
 	"io"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -205,6 +206,23 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 // every thermal poll interval (see watchThermal): a sensor at the critical
 // temperature stops the Run; thermal throttling below it adds a warning.
 func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, onProgress func(progress report.Progress, heartbeat bool), logf func(string, ...any)) {
+	var rampUp []int
+	if by := inventory.DetectLaptop(root); len(by) > 0 {
+		rule := p.Laptop.HeavyWorkloads
+		logf("laptop (%s): heavy workloads rule %s", strings.Join(by, ", "), rule)
+		final.LaptopSafety = &report.LaptopSafety{DetectedBy: by, HeavyWorkloads: string(rule)}
+		switch heavy := slices.ContainsFunc(p.CPU.Workloads, func(w profile.Workload) bool { return heavyWorkloads[w] }); {
+		case rule == profile.AbortOnLaptop && heavy:
+			final.Verdict = report.ABORT
+			final.AbortReason = fmt.Sprintf("laptop (%s): the Profile does not run heavy workloads on laptops", strings.Join(by, ", "))
+			logf("%s", final.AbortReason)
+			return
+		case rule == profile.RampUp && heavy:
+			rampUp = rampUpSteps(root)
+			final.LaptopSafety.RampUpInstances = rampUp
+		}
+	}
+
 	eccWatch := startECCWatch(root, logf)
 	// Cancelled, with the reason as its cause, when the Run must stop: an
 	// operator stop (ctx) or a critical temperature.
@@ -219,16 +237,6 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		if final.AbortReason == "" {
 			final.AbortReason = reason
 		}
-	}
-
-	var rampUp []int
-	if by := inventory.DetectLaptop(root); len(by) > 0 {
-		rule := p.Laptop.HeavyWorkloads
-		logf("laptop (%s): heavy workloads rule %s", strings.Join(by, ", "), rule)
-		if rule == profile.RampUp {
-			rampUp = rampUpSteps(root)
-		}
-		final.LaptopSafety = &report.LaptopSafety{DetectedBy: by, HeavyWorkloads: string(rule), RampUpInstances: rampUp}
 	}
 
 	planned := p.CPU.Duration.Duration

@@ -167,3 +167,35 @@ func TestProfileCanSwitchOffTheRampUpOnLaptops(t *testing.T) {
 		t.Errorf("final Verdict %q, want PASS", final.Verdict)
 	}
 }
+
+func TestProfileCanChooseABORTForHeavyWorkloadsOnLaptops(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisNotebook, "[laptop]\nheavy_workloads = \"abort\"\n")
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if calls := machine.ToolCalls("stress-ng"); len(calls) != 0 {
+		t.Errorf("stress-ng ran on a laptop whose Profile says abort:\n%s", strings.Join(calls, "\n"))
+	}
+	final := finalReport(t, collector)
+	if final.Verdict != "ABORT" {
+		t.Errorf("final Verdict %q, want ABORT", final.Verdict)
+	}
+	assertAbortReasonMentions(t, final, "laptop")
+	if got := final.Get(t, "laptop_safety.heavy_workloads"); got != "abort" {
+		t.Errorf("laptop_safety.heavy_workloads = %v, want abort", got)
+	}
+}
+
+func TestABORTForLaptopsDoesNotAffectADesktop(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisDesktop, "[laptop]\nheavy_workloads = \"abort\"\n")
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if got := finalReport(t, collector).Verdict; got != "PASS" {
+		t.Errorf("final Verdict %q, want PASS", got)
+	}
+}
