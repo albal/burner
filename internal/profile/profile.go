@@ -30,8 +30,8 @@ const (
 	Halt     EndOfRun = "halt"
 )
 
-// Profile is a parsed, validated Profile. Later settings (RAM, workloads,
-// thresholds, safety, inject) are added as further tables.
+// Profile is a parsed, validated Profile. Later settings (workloads, safety)
+// are added as further tables.
 type Profile struct {
 	Name      string    `toml:"name"`
 	Version   string    `toml:"version"`
@@ -41,6 +41,9 @@ type Profile struct {
 	// RAM is the RAM verification stage; nil if the Profile has no [ram].
 	RAM *RAM `toml:"ram"`
 	ECC ECC  `toml:"ecc"`
+	// Inject makes the Run an Injected Run: the controller treats one
+	// verification result as a mismatch. Test-only.
+	Inject bool `toml:"inject"`
 }
 
 // ECC sets the Verdict rule for ECC memory errors counted during a Run. Any
@@ -56,6 +59,12 @@ type ECC struct {
 type Heartbeat struct {
 	Interval Duration `toml:"interval"`
 	Missed   int      `toml:"missed"`
+}
+
+// Timeout is how long a Collector waits without a Report from a Run before
+// giving it an ABORT Verdict: Missed Heartbeat intervals.
+func (h Heartbeat) Timeout() time.Duration {
+	return time.Duration(h.Missed) * h.Interval.Duration
 }
 
 // CPU sets the CPU verification stage.

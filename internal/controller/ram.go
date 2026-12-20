@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/albal/burner/internal/profile"
 	"github.com/albal/burner/internal/ramtest"
@@ -10,10 +11,16 @@ import (
 	"github.com/albal/burner/internal/sysroot"
 )
 
+// memtesterMaxPerGiB is the longest one memtester loop may take per GiB
+// tested before it counts as hung. A loop typically takes a few minutes per
+// GiB.
+const memtesterMaxPerGiB = 30 * time.Minute
+
 // verifyRAM runs the RAM verification stage (ADR-0002) over the Profile's
 // share of free RAM and adds what it found to final. It returns an error when
 // the stage could not complete.
-func verifyRAM(ctx context.Context, root sysroot.Root, r profile.RAM, final *report.Final, logf func(string, ...any)) error {
+func verifyRAM(tests *testRunner, root sysroot.Root, r profile.RAM, final *report.Final) error {
+	logf := tests.logf
 	freeMB, err := ramtest.FreeMB(root)
 	if err != nil {
 		return fmt.Errorf("reading free RAM: %w", err)
@@ -23,7 +30,11 @@ func verifyRAM(ctx context.Context, root sysroot.Root, r profile.RAM, final *rep
 	logf("testing %d MiB of RAM (%d%% of %d MiB free)", mb, r.FreePercent, freeMB)
 
 	if d := r.Stressapptest.Duration; d > 0 {
-		o, err := ramtest.Stressapptest(ctx, mb, d)
+		var o ramtest.Outcome
+		err := tests.run("ram", "stressapptest", d, d, func(ctx context.Context) (err error) {
+			o, err = ramtest.Stressapptest(ctx, mb, d)
+			return err
+		})
 		if err != nil {
 			logf("%s", o.Output)
 			return err
@@ -37,7 +48,14 @@ func verifyRAM(ctx context.Context, root sysroot.Root, r profile.RAM, final *rep
 		}
 	}
 	if loops := r.MemtesterLoops; loops > 0 {
-		o, err := ramtest.Memtester(ctx, mb, loops)
+		var o ramtest.Outcome
+		// How long memtester takes depends on the machine; allow a generous
+		// memtesterMaxPerGiB per GiB per loop before calling it hung.
+		limit := time.Duration(loops) * time.Duration(max(mb/1024, 1)) * memtesterMaxPerGiB
+		err := tests.run("ram", "memtester", 0, limit, func(ctx context.Context) (err error) {
+			o, err = ramtest.Memtester(ctx, mb, loops)
+			return err
+		})
 		if err != nil {
 			logf("%s", o.Output)
 			return err

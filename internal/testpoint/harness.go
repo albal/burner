@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -232,6 +233,43 @@ func (c *Collector) OnlyRun(t *testing.T) []Report {
 	return nil
 }
 
+// WaitForReport waits until the Collector has stored a Report of the given
+// kind (from any Run) and returns the first one, failing the test after
+// timeout.
+func (c *Collector) WaitForReport(t *testing.T, kind string, timeout time.Duration) Report {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, reports := range c.Runs(t) {
+			for _, r := range reports {
+				if r.Kind == kind {
+					return r
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Collector stored no %q Report within %v; Runs: %v", kind, timeout, c.Runs(t))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// RunVerdict is the Verdict the Collector holds for a Run: ABORT if it
+// recorded a Heartbeat timeout, else the final Report's, else "" (none yet).
+func (c *Collector) RunVerdict(t *testing.T, reports []Report) string {
+	t.Helper()
+	verdict := ""
+	for _, r := range reports {
+		switch r.Kind {
+		case "timeout":
+			return r.Verdict
+		case "final":
+			verdict = r.Verdict
+		}
+	}
+	return verdict
+}
+
 // Machine is a fake machine: a directory standing in for the system-files root
 // (/proc, /sys, ...) and a directory of stand-in tools that is put first on
 // the controller's PATH.
@@ -411,6 +449,9 @@ func (m *Machine) StartController(timeout time.Duration, args ...string) *Contro
 	m.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	cmd := exec.CommandContext(ctx, controllerBin, append([]string{"-root", m.Root}, args...)...)
+	// Own process group, so Kill also takes the controller's stand-in tools.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = append(os.Environ(),
 		"PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin",
 		"BURNER_TESTPOINT_ACTIONS="+m.actions,
@@ -426,6 +467,13 @@ func (m *Machine) StartController(timeout time.Duration, args ...string) *Contro
 	go func() { c.err = cmd.Wait(); close(c.done) }()
 	m.t.Cleanup(func() { cancel(); <-c.done })
 	return c
+}
+
+// Kill kills the controller and its tools, as a crash or power loss would:
+// no chance to send another Report.
+func (c *Controller) Kill() {
+	syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+	<-c.done
 }
 
 // Wait waits for the controller to exit and returns how it ended.

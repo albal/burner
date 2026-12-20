@@ -17,6 +17,7 @@ import (
 	"github.com/albal/burner/internal/report"
 	"github.com/albal/burner/internal/stressng"
 	"github.com/albal/burner/internal/sysroot"
+	"github.com/albal/burner/internal/telemetry"
 )
 
 // Config is everything the controller takes from its environment besides the
@@ -85,6 +86,7 @@ func Run(ctx context.Context, cfg Config) int {
 			SentAt:        time.Now().UTC(),
 			Profile:       ref,
 			Machine:       machineID,
+			Injected:      p.Inject,
 		}
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, reportURL)
@@ -110,7 +112,18 @@ func Run(ctx context.Context, cfg Config) int {
 		final.Verdict = report.ABORT
 		final.AbortReason = profileErr.Error()
 	} else {
-		runTests(ctx, cfg.Root, p, &final, logf)
+		heartbeat := func(progress report.Progress) {
+			hb := report.Heartbeat{
+				Envelope:  envelope(report.KindHeartbeat),
+				Telemetry: telemetry.Read(cfg.Root),
+				Progress:  progress,
+			}
+			// One attempt: the next Heartbeat supersedes a lost one.
+			if err := sender.send(ctx, hb); err != nil {
+				logf("delivering Heartbeat: %v", err)
+			}
+		}
+		runTests(ctx, cfg.Root, p, &final, heartbeat, logf)
 	}
 
 	final.Envelope = envelope(report.KindFinal)
@@ -139,20 +152,33 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 	return nil
 }
 
-// runTests runs the Profile's tests and records the Verdict in final. Every
-// stage runs; the Verdict is FAIL if any stage found a fault, else ABORT if
-// any stage could not complete, else PASS.
-func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, logf func(string, ...any)) {
-	final.Verdict = report.PASS
+// runTests runs the Profile's tests and records the Verdict in final: FAIL if
+// any test found a fault, else ABORT if any test could not complete, else
+// PASS. A test that hangs ends the Run as ABORT (see testRunner).
+func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, heartbeat func(report.Progress), logf func(string, ...any)) {
 	eccWatch := startECCWatch(root, logf)
+	tests := &testRunner{ctx: ctx, heartbeat: heartbeat, interval: p.Heartbeat.Interval.Duration, timeout: p.Heartbeat.Timeout(), logf: logf}
 	abort := func(reason string) {
 		if final.AbortReason == "" {
 			final.AbortReason = reason
 		}
 	}
 
-	outcome, err := stressng.RunCPU(ctx, stressng.CPU{Timeout: p.CPU.Duration.Duration})
+	planned := p.CPU.Duration.Duration
+	var outcome stressng.Outcome
+	err := tests.run("cpu", "stress-ng", planned, planned, func(ctx context.Context) (err error) {
+		outcome, err = stressng.RunCPU(ctx, stressng.CPU{Timeout: planned})
+		return err
+	})
+	if err == nil && p.Inject {
+		// An Injected Run: treat one verification result as a mismatch, so the
+		// rest of the Run sees it exactly as it would a real one.
+		logf("Injected Run: treating one CPU verification result as a mismatch")
+		outcome.Mismatches++
+	}
 	switch {
+	case tests.hung != nil:
+		abort("CPU verification " + tests.hung.Error())
 	case err != nil:
 		logf("%v\n%s", err, outcome.Output)
 		abort(fmt.Sprintf("CPU verification did not complete: %v", err))
@@ -161,22 +187,89 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		final.Errors.VerificationMismatches += outcome.Mismatches
 	}
 
-	if p.RAM != nil {
-		if err := verifyRAM(ctx, root, *p.RAM, final, logf); err != nil {
+	if p.RAM != nil && tests.hung == nil {
+		if err := verifyRAM(tests, root, *p.RAM, final); err != nil {
 			logf("%v", err)
-			abort(fmt.Sprintf("RAM verification did not complete: %v", err))
+			if tests.hung != nil {
+				abort("RAM verification " + tests.hung.Error())
+			} else {
+				abort(fmt.Sprintf("RAM verification did not complete: %v", err))
+			}
 		}
 	}
 
 	eccFailed := eccWatch.finish(p.ECC, final)
 
 	switch {
+	case tests.hung != nil:
+		// The Collector has already timed the Run out: it stays ABORT.
+		final.Verdict = report.ABORT
 	case final.Errors.VerificationMismatches > 0, eccFailed:
 		final.Verdict = report.FAIL
 		final.AbortReason = ""
 	case final.AbortReason != "":
 		final.Verdict = report.ABORT
+	default:
+		final.Verdict = report.PASS
 	}
+}
+
+// testRunner runs a Run's test tools one at a time, sending a Heartbeat every
+// interval while each runs.
+//
+// A tool still running its limit plus the missed-Heartbeat timeout after it
+// started is hung: Heartbeats stop, so the Collector times the Run out even if
+// the tool cannot be killed, and the tool is killed. No further tool runs.
+type testRunner struct {
+	ctx       context.Context
+	heartbeat func(report.Progress)
+	interval  time.Duration // between Heartbeats
+	timeout   time.Duration // the Profile's missed-Heartbeat timeout
+	logf      func(string, ...any)
+	// hung says which tool hung, once one has.
+	hung error
+}
+
+// run runs one tool as the given test. planned is how long the tool should
+// take (0 if unknown), reported in each Heartbeat; limit is how long it may
+// take before the hang timeout starts. It returns the tool's error.
+func (r *testRunner) run(test, tool string, planned, limit time.Duration, fn func(context.Context) error) error {
+	limit += r.timeout
+	toolCtx, cancel := context.WithTimeout(r.ctx, limit)
+	defer cancel()
+	start := time.Now()
+	stop := startHeartbeats(toolCtx, r.interval, func() {
+		r.heartbeat(report.Progress{Test: test, ElapsedSeconds: time.Since(start).Seconds(), PlannedSeconds: planned.Seconds()})
+	})
+	err := fn(toolCtx)
+	stop()
+	if err != nil && r.ctx.Err() == nil && toolCtx.Err() != nil {
+		r.hung = fmt.Errorf("hung: %s still running %v after starting (planned %v)", tool, limit, planned)
+		r.logf("%v; killed", r.hung)
+	}
+	return err
+}
+
+// startHeartbeats calls beat every interval until ctx is done or the returned
+// stop function is called; stop waits for a Heartbeat in flight, so no
+// Heartbeat follows it.
+func startHeartbeats(ctx context.Context, interval time.Duration, beat func()) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				beat()
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 // newRunID returns a random (version 4) UUID.

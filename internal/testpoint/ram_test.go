@@ -1,7 +1,9 @@
 package testpoint
 
 import (
+	"fmt"
 	"testing"
+	"time"
 )
 
 // ramProfile serves a Profile with a minimal CPU stage followed by extra
@@ -180,5 +182,69 @@ func TestBuiltInProfilesVerifyRAM(t *testing.T) {
 			}
 			assertJSON(t, final, "ram.tested_mb", 3686.0) // 90% of 4096 MiB free
 		})
+	}
+}
+
+// fastHeartbeatRAMProfile serves a Profile with short Heartbeat settings, a
+// 1s CPU stage and stressapptest for the given duration.
+func fastHeartbeatRAMProfile(t *testing.T, stressapptest time.Duration) string {
+	pxe := servePXEProfiles(t, map[string]string{"/fast-ram.toml": fmt.Sprintf(`
+name = "fast-heartbeat-ram"
+version = "1"
+[heartbeat]
+interval = "%v"
+missed = %d
+[cpu]
+duration = "1s"
+[ram]
+stressapptest = "%v"
+`, testHeartbeatInterval, testHeartbeatMissed, stressapptest)})
+	return pxe + "/fast-ram.toml"
+}
+
+func TestRAMVerificationKeepsHeartbeating(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+	// stressapptest runs for several missed-Heartbeat timeouts.
+	machine.InstallTool("stressapptest", fmt.Sprintf("sleep %.3f\n", (3*testHeartbeatTimeout).Seconds())+StandInStressapptestPass())
+	machine.SetCmdline("report_url=" + collector.URL + " profile=" + fastHeartbeatRAMProfile(t, time.Minute))
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	time.Sleep(2 * testHeartbeatTimeout) // let any wrongly armed timeout fire
+
+	reports := collector.OnlyRun(t)
+	if got := collector.RunVerdict(t, reports); got != "PASS" {
+		t.Errorf("Collector's Verdict %q, want PASS; kinds %v", got, kinds(reports))
+	}
+	ramHeartbeats := 0
+	for _, r := range reports {
+		if progress, _ := r.Fields["progress"].(map[string]any); progress["test"] == "ram" {
+			ramHeartbeats++
+		}
+	}
+	if ramHeartbeats == 0 {
+		t.Errorf("no Heartbeat with progress.test \"ram\"; kinds %v", kinds(reports))
+	}
+}
+
+func TestHangingRAMToolEndsAsABORT(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+	machine.InstallTool("stressapptest", "exec sleep 3600\n")
+	machine.SetCmdline("report_url=" + collector.URL + " profile=" + fastHeartbeatRAMProfile(t, time.Second))
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0 (Run reached a Verdict); output:\n%s", res.ExitCode, res.Output)
+	}
+	reports := collector.OnlyRun(t)
+	if got := collector.RunVerdict(t, reports); got != "ABORT" {
+		t.Errorf("Collector's Verdict for a Run whose RAM tool hung: %q, want ABORT; kinds %v", got, kinds(reports))
+	}
+	if final := reports[len(reports)-1]; final.Kind == "final" {
+		assertAbortReasonMentions(t, final, "stressapptest")
 	}
 }

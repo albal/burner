@@ -35,6 +35,7 @@ and are embedded in the controller binary.
 | `quick`    | ~10 min          | Fast CPU + RAM screen |
 | `standard` | ~1 h             | Default lane check    |
 | `burn-in`  | 8 h+             | Extended stability    |
+| `inject`   | ~1 min           | Test-only; produces an Injected Run (see below) |
 
 Change a built-in's `version` whenever its behaviour changes, so Reports from
 different versions can be told apart.
@@ -45,6 +46,7 @@ different versions can be told apart.
 name = "lane7"          # required
 version = "2024.3"      # required; any string
 end_of_run = "poweroff" # poweroff (default), reboot or halt
+inject = false          # test-only; true makes an Injected Run (default false)
 
 [heartbeat]
 interval = "30s"        # default 30s
@@ -75,9 +77,25 @@ Durations are Go duration strings: `90s`, `10m`, `1h30m`, `8h`.
 | `ram.stressapptest`  | How long `stressapptest` runs. At least one of `ram.stressapptest` and `ram.memtester_loops` must be set. |
 | `ram.memtester_loops`| How many loops `memtester` runs. One loop takes longer the more RAM is tested.                 |
 | `ecc.corrected_threshold` | How many corrected ECC errors during the Run are tolerated; more is a `FAIL`.            |
+| `inject`             | Test-only. `true` makes the Run an Injected Run (see below). Default `false`.                 |
 
-Later settings (workloads, laptop safety, `inject`) are added as further keys
-and tables.
+Later settings (workloads, laptop safety) are added as further keys and tables.
+
+## Injected Runs
+
+`inject = true` proves that a machine's whole detection → `FAIL` → Report path
+works, end to end, without faulty hardware. The tests run as usual; then the
+controller treats one real verification result (the CPU stage's) as a
+mismatch, so the Run counts it in `errors.verification_mismatches` and reaches
+the Verdict `FAIL` exactly as it would for a genuine error. If a test cannot
+complete, the Run is still `ABORT`.
+
+Every Report of an Injected Run (`started` and `final`) carries
+`"injected": true`; every other Run's Reports carry `"injected": false`. A
+Collector should never count an Injected Run's `FAIL` against the machine.
+
+The built-in `inject` Profile is a short Injected Run: boot with
+`profile=inject`. A PXE server's own Profile may set `inject = true` too.
 
 ## RAM verification and ECC errors
 

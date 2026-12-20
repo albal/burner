@@ -1,5 +1,10 @@
 package testpoint
 
+import (
+	"fmt"
+	"time"
+)
+
 // Stand-in tool behaviours for Machine.InstallTool. Each returns a POSIX shell
 // script body that imitates the real tool's output and exit status closely
 // enough for the controller to interpret it. Add new behaviours here (hang,
@@ -183,4 +188,14 @@ Done.
 EOF
 exit 0
 `
+}
+
+// StandInStressNGPassAfter imitates a passing stress-ng run that takes d.
+func StandInStressNGPassAfter(d time.Duration) string {
+	return fmt.Sprintf("sleep %.3f\n", d.Seconds()) + StandInStressNGPass()
+}
+
+// StandInStressNGHang imitates a stress-ng run that never finishes.
+func StandInStressNGHang() string {
+	return "exec sleep 3600\n"
 }

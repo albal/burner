@@ -40,3 +40,28 @@ delivered, the Run still goes ahead. If the `final` Report cannot be delivered,
 the controller halts and fills the console with the Verdict (green `PASS`, red
 `FAIL`, yellow `ABORT`) and the Run ID, so an operator can record them by hand.
 By then the Collector will already have timed the Run out as `ABORT`.
+
+## Heartbeats and the missed-Heartbeat timeout
+
+While a Run is testing, the controller sends a `heartbeat` Report every
+Heartbeat interval with telemetry (hwmon temperatures, CPU frequencies and
+throttle flags) and progress. Throttle flags are `active`, `inactive` or
+`unknown`. Under kernel lockdown (Secure Boot) they are always `unknown`,
+never guessed, while temperatures are still reported.
+
+The `started` Report carries the Profile's Heartbeat settings as
+`heartbeat.interval_seconds` and `heartbeat.missed`. If `missed` ×
+`interval_seconds` pass with no Report from the Run and no `final` Report has
+arrived, the reference Collector gives the Run an `ABORT` Verdict by writing
+`<seq>-timeout.json`:
+
+    {"schema_version": 1, "kind": "timeout", "run_id": "...", "verdict": "ABORT",
+     "reason": "...", "last_report_at": "...", "timeout_seconds": 90, ...}
+
+Reports that arrive after that are still stored, but the Run's Verdict stays
+`ABORT`. The reference Collector keeps these timers in memory: if it restarts,
+it forgets the Runs in flight.
+
+A test tool still running after its planned duration plus the missed-Heartbeat
+timeout is treated as hung: the controller stops sending Heartbeats, kills the
+tool and sends a `final` Report with Verdict `ABORT`.
