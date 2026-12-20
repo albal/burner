@@ -86,6 +86,7 @@ func Run(ctx context.Context, cfg Config) int {
 			SentAt:        time.Now().UTC(),
 			Profile:       ref,
 			Machine:       machineID,
+			Injected:      p.Inject,
 		}
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, reportURL)
@@ -168,6 +169,12 @@ func runTests(ctx context.Context, p profile.Profile, final *report.Final, heart
 	})
 	outcome, err := stressng.RunCPU(toolCtx, stressng.CPU{Timeout: planned})
 	stopHeartbeats()
+	if err == nil && p.Inject {
+		// An Injected Run: treat one verification result as a mismatch, so the
+		// rest of the Run sees it exactly as it would a real one.
+		logf("Injected Run: treating one CPU verification result as a mismatch")
+		outcome.Mismatches++
+	}
 	switch {
 	case err != nil && ctx.Err() == nil && toolCtx.Err() != nil:
 		logf("stress-ng hung: still running %v after starting (planned %v); killed\n%s", limit, planned, outcome.Output)
