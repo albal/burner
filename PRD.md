@@ -56,6 +56,7 @@ Burner is open source under **GPL-2.0-or-later**. Every release offers correspon
 | `profile=`      | Name of the Profile to run (built-in or served over PXE).               |
 | `report_url=`   | Collector base URL. Absent → Reports go to the USB Report partition only. |
 | `report_ca=`    | Optional CA certificate path/URL; enables HTTPS to the Collector.       |
+| `report_dir=`   | Where the USB Report partition is mounted (default `/mnt/burner-reports`); used only without `report_url=`. See [docs/usb-reports.md](./docs/usb-reports.md). |
 | `console=`, `earlycon` | Headless / serial consoles.                                      |
 
 The PRD v1 ad-hoc flags (`autotest`, `duration=`, `nosmp`, `nospdcrc`) are replaced by Profile settings.
@@ -141,7 +142,7 @@ The Collector gives a Run an `ABORT` Verdict after **3 missed Heartbeats**.
 ### 5.2 Delivery
 
 * **PXE:** HTTP POST to `report_url`. Plain HTTP by default on the lane's own network; HTTPS when `report_ca=` is given.
-* **USB:** JSON + human-readable summary written to the USB Report partition.
+* **USB:** JSON + human-readable summary written to the USB Report partition ([docs/usb-reports.md](./docs/usb-reports.md)).
 * **Delivery failure:** retry with backoff for **10 minutes**, then halt with a full-screen, colour-coded Verdict and Run ID. (The Collector will already have timed the Run out as `ABORT`.)
 
 ### 5.3 End-of-Run Action

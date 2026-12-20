@@ -25,7 +25,7 @@ var verdictColours = map[report.Verdict]string{
 // showHalt fills the console with the Run's Verdict and Run ID, colour-coded
 // by Verdict, for an operator walking the lane after the final Report could
 // not be delivered.
-func showHalt(console io.Writer, v report.Verdict, runID, reportURL string) {
+func showHalt(console io.Writer, v report.Verdict, runID string, dest destination) {
 	colour, ok := verdictColours[v]
 	if !ok {
 		colour = verdictColours[report.ABORT]
@@ -39,10 +39,14 @@ func showHalt(console io.Writer, v report.Verdict, runID, reportURL string) {
 		"Run ID: " + runID,
 		"",
 		"The final Report could not be delivered to",
-		reportURL,
-		"The Collector will time this Run out as ABORT.",
-		"Record this Verdict and Run ID by hand.",
+		dest.String(),
 	}
+	if _, toCollector := dest.(*sender); toCollector {
+		body = append(body, "The Collector will time this Run out as ABORT.")
+	}
+	body = append(body,
+		"Record this Verdict and Run ID by hand.",
+	)
 	top := (screenRows - len(body)) / 2
 	var b strings.Builder
 	fmt.Fprintf(&b, "\x1b[%sm\x1b[2J\x1b[H", colour) // set colours, clear screen, home
