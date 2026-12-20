@@ -90,15 +90,17 @@ func Run(ctx context.Context, cfg Config) int {
 	screen := newProgressScreen(cfg.Console, runID, ref, start)
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
-	// A Run whose started Report is lost still runs: its Verdict may yet reach
-	// the Collector in the final Report.
+	heartbeatSettings := report.HeartbeatSettings{
+		IntervalSeconds: p.Heartbeat.Interval.Seconds(),
+		Missed:          p.Heartbeat.Missed,
+	}
+	// A Run whose started Report is lost still runs: its Heartbeats carry the
+	// same settings, and its Verdict may yet reach the Collector in the final
+	// Report.
 	started := report.Started{
 		Envelope:  envelope(report.KindStarted),
 		Inventory: inventory.Read(cfg.Root),
-		Heartbeat: report.HeartbeatSettings{
-			IntervalSeconds: p.Heartbeat.Interval.Seconds(),
-			Missed:          p.Heartbeat.Missed,
-		},
+		Heartbeat: heartbeatSettings,
 	}
 	if err := dest.deliver(ctx, report.KindStarted, started); err != nil {
 		logf("delivering started Report: %v; continuing the Run", err)
@@ -118,6 +120,7 @@ func Run(ctx context.Context, cfg Config) int {
 			}
 			hb := report.Heartbeat{
 				Envelope:  envelope(report.KindHeartbeat),
+				Heartbeat: heartbeatSettings,
 				Telemetry: tel,
 				Progress:  progress,
 			}

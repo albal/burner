@@ -7,9 +7,11 @@
 //
 // The Collector also gives a Run an ABORT Verdict when it misses Heartbeats:
 // if the Run's missed-Heartbeat timeout (heartbeat.missed times
-// heartbeat.interval_seconds, from its started Report) passes with
-// no Report from it and no final Report has arrived, the Collector writes a
-// timeout record, <seq>-timeout.json, with verdict ABORT. Reports that arrive
+// heartbeat.interval_seconds, carried by its started Report and by every
+// Heartbeat) passes with no Report from it and no final Report has arrived,
+// the Collector writes a timeout record, <seq>-timeout.json, with verdict
+// ABORT. The watch starts with the first Report of any kind, so a Run whose
+// started Report was lost is still timed out. Reports that arrive
 // later are still stored, but the Run's Verdict stays ABORT. Watches are held
 // in memory: a Collector restart forgets Runs in flight.
 package collector
@@ -31,7 +33,7 @@ import (
 // maxReportBytes bounds a single Report message.
 const maxReportBytes = 4 << 20
 
-// defaultTimeout applies to a Run whose started Report gives no usable
+// defaultTimeout applies to a Run whose Reports so far give no usable
 // Heartbeat settings: 3 missed Heartbeats at the default 30 s interval.
 const defaultTimeout = 90 * time.Second
 
@@ -110,36 +112,33 @@ func (c *Collector) postReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeout := time.Duration(0)
-	if env.Kind == report.KindStarted {
-		timeout = defaultTimeout
-		if hb := msg.Heartbeat; hb != nil && hb.IntervalSeconds > 0 && hb.Missed > 0 {
-			timeout = time.Duration(float64(hb.Missed) * hb.IntervalSeconds * float64(time.Second))
-		}
+	if hb := msg.Heartbeat; hb != nil && hb.IntervalSeconds > 0 && hb.Missed > 0 {
+		timeout = time.Duration(float64(hb.Missed) * hb.IntervalSeconds * float64(time.Second))
 	}
 	c.observe(env, timeout)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// observe updates a Run's watch for a Report just received. timeout is
-// non-zero for a started Report, which arms the watch. c.mu must be held.
+// observe updates a Run's watch for a Report just received, starting it on
+// the Run's first Report. timeout is the Run's missed-Heartbeat timeout from
+// the Report's Heartbeat settings, or 0 if it carries none. c.mu must be
+// held.
 func (c *Collector) observe(env report.Envelope, timeout time.Duration) {
 	if c.runs == nil {
 		c.runs = map[string]*watch{}
 	}
 	wt := c.runs[env.RunID]
 	if wt == nil {
-		if timeout == 0 {
-			return // no started Report seen: nothing to time out against
-		}
-		wt = &watch{}
+		wt = &watch{timeout: defaultTimeout}
 		c.runs[env.RunID] = wt
 	}
 	if wt.finished {
 		return
 	}
 	if timeout != 0 {
-		wt.timeout, wt.profile, wt.machine = timeout, env.Profile, env.Machine
+		wt.timeout = timeout
 	}
+	wt.profile, wt.machine = env.Profile, env.Machine
 	wt.last = time.Now()
 	if wt.timer != nil {
 		wt.timer.Stop()

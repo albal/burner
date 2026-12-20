@@ -136,6 +136,9 @@ type DIMM struct {
 // Heartbeat is sent every Heartbeat interval while a Run is alive.
 type Heartbeat struct {
 	Envelope
+	// Heartbeat repeats the started Report's settings, so a Collector that
+	// never received started can still time the Run out.
+	Heartbeat HeartbeatSettings `json:"heartbeat"`
 	Telemetry Telemetry `json:"telemetry"`
 	Progress  Progress  `json:"progress"`
 }

@@ -250,3 +250,34 @@ func TestHangingToolEndsAsABORTAtCollector(t *testing.T) {
 		t.Errorf("Collector's Verdict for a Run whose tool hung: %q, want ABORT; kinds %v", got, kinds(collector.OnlyRun(t)))
 	}
 }
+
+func TestCollectorTimesOutARunWhoseStartedReportWasLost(t *testing.T) {
+	addr := UnusedAddress(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=http://" + addr + " profile=" + fastHeartbeatProfile(t, time.Minute))
+	machine.InstallTool("stress-ng", StandInStressNGHang())
+
+	// The Collector is down while the controller gives up on started.
+	controller := machine.StartController(runTimeout, "-report-retry-window", "200ms", "-report-retry-backoff", "50ms")
+	time.Sleep(time.Second)
+	collector := StartCollector(t, OnAddress(addr))
+	runID := collector.WaitForReport(t, "heartbeat", 10*time.Second).RunID
+	controller.Kill()
+
+	timeout := collector.WaitForReport(t, "timeout", 10*testHeartbeatTimeout)
+	if timeout.RunID != runID {
+		t.Fatalf("timeout recorded for Run %q, want the killed Run %q", timeout.RunID, runID)
+	}
+	if timeout.Verdict != "ABORT" {
+		t.Errorf("Collector recorded Verdict %q, want ABORT", timeout.Verdict)
+	}
+	// The Run's own Heartbeat settings, carried in each Heartbeat.
+	if got := timeout.Get(t, "timeout_seconds"); got != testHeartbeatTimeout.Seconds() {
+		t.Errorf("timeout_seconds = %v, want the Run's missed-Heartbeat timeout %v", got, testHeartbeatTimeout.Seconds())
+	}
+	for _, r := range collector.OnlyRun(t) {
+		if r.Kind == "started" {
+			t.Errorf("Collector holds a started Report the controller gave up on: %s", r.File)
+		}
+	}
+}

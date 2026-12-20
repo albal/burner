@@ -49,10 +49,12 @@ throttle flags) and progress. Throttle flags are `active`, `inactive` or
 `unknown`. Under kernel lockdown (Secure Boot) they are always `unknown`,
 never guessed, while temperatures are still reported.
 
-The `started` Report carries the Profile's Heartbeat settings as
-`heartbeat.interval_seconds` and `heartbeat.missed`. If `missed` ×
-`interval_seconds` pass with no Report from the Run and no `final` Report has
-arrived, the reference Collector gives the Run an `ABORT` Verdict by writing
+The `started` Report and every `heartbeat` Report carry the Profile's
+Heartbeat settings as `heartbeat.interval_seconds` and `heartbeat.missed`. The
+Collector starts watching a Run at its first Report of any kind, so a Run
+whose `started` Report was lost is still timed out. If `missed` ×
+`interval_seconds` (90 s until a Report gives the settings) pass with no Report
+from the Run and no `final` Report has arrived, the reference Collector gives the Run an `ABORT` Verdict by writing
 `<seq>-timeout.json`:
 
     {"schema_version": 1, "kind": "timeout", "run_id": "...", "verdict": "ABORT",
