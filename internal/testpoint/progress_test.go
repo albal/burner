@@ -43,3 +43,28 @@ func TestProgressScreenShowsProfileTestElapsedTimeAndTemperatures(t *testing.T) 
 		}
 	}
 }
+
+func TestProgressScreenShowsTheAbortReasonAsWritten(t *testing.T) {
+	machine := NewMachine(t)
+	partition := machine.MountReportPartition(DefaultReportPartition)
+	machine.SetCmdline("profile=quick")
+	machine.InstallTool("stress-ng", StandInStressNGError())
+
+	res := machine.RunController(runTimeout)
+
+	if res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	reason, _ := partition.OnlyRun(t)[1].Get(t, "abort_reason").(string)
+	if reason == "" {
+		t.Fatalf("final Report has no abort_reason")
+	}
+	// The reason may wrap across lines, by words, and reads as written.
+	m := regexp.MustCompile(`(?m)^Reason: +(.*(?:\n {10}.*)*)`).FindStringSubmatch(res.Console)
+	if m == nil {
+		t.Fatalf("console shows no abort reason; console:\n%s", res.Console)
+	}
+	if shown := strings.Join(strings.Fields(m[1]), " "); shown != reason {
+		t.Errorf("console shows abort reason %q, want %q", shown, reason)
+	}
+}

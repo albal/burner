@@ -98,7 +98,7 @@ func (s *progressScreen) verdict(v report.Verdict, abortReason string) {
 		"Elapsed:  " + formatElapsed(time.Since(s.start).Seconds()),
 	}
 	if abortReason != "" {
-		lines = append(lines, wrap("Reason:   ", strings.Fields(abortReason), screenCols)...)
+		lines = append(lines, wrapWords("Reason:   ", abortReason, screenCols)...)
 	}
 	s.write(lines)
 }
