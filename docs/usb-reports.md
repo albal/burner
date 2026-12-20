@@ -25,7 +25,9 @@ stores them:
 The JSON files are the same Report messages a Collector would receive.
 Heartbeats are not written: nothing watches the partition during a Run.
 `summary.txt` is a plain-text summary of the final Report: Verdict, abort
-reason, Run ID, Profile, machine, elapsed time, error counts and warnings.
+reason, Run ID, Profile, machine, elapsed time, error counts, ECC error counts
+(or `not exposed`), the first failing address if RAM verification found one,
+the laptop safety rules applied if the machine is a laptop, and warnings.
 Each file is written atomically and synced, so the stick can be pulled once
 the machine has powered off.
 

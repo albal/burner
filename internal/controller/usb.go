@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/albal/burner/internal/report"
@@ -119,6 +120,21 @@ func summary(f report.Final) string {
 		fmt.Fprintf(&b, "Injected: yes (test-only Run; the Verdict is not a real result)\n")
 	}
 	fmt.Fprintf(&b, "\nErrors\n  verification mismatches: %d\n", f.Errors.VerificationMismatches)
+	fmt.Fprintf(&b, "ECC:      %s\n", eccSummary(f.ECC))
+	if a := f.FirstFailingAddress; a != nil {
+		fmt.Fprintf(&b, "First failing address: %s\n", addressSummary(*a))
+	}
+	if l := f.LaptopSafety; l != nil {
+		fmt.Fprintf(&b, "Laptop safety: laptop (%s), heavy workloads %s", strings.Join(l.DetectedBy, ", "), l.HeavyWorkloads)
+		if len(l.RampUpInstances) > 0 {
+			steps := make([]string, len(l.RampUpInstances))
+			for i, n := range l.RampUpInstances {
+				steps[i] = strconv.Itoa(n)
+			}
+			fmt.Fprintf(&b, ", ramp-up instances %s", strings.Join(steps, ", "))
+		}
+		b.WriteString("\n")
+	}
 	if len(f.Warnings) > 0 {
 		fmt.Fprintf(&b, "\nWarnings\n")
 		for _, w := range f.Warnings {
@@ -126,6 +142,35 @@ func summary(f report.Final) string {
 		}
 	}
 	return b.String()
+}
+
+// eccSummary describes the Run's ECC error counts in one line.
+func eccSummary(e *report.ECC) string {
+	switch {
+	case e == nil:
+		return "not read"
+	case !e.Exposed || e.ECCCounts == nil:
+		return "not exposed"
+	}
+	c := e.ECCCounts
+	return fmt.Sprintf("%d corrected (threshold %d), %d uncorrected during the Run; %d corrected, %d uncorrected before it",
+		c.Corrected, c.CorrectedThreshold, c.Uncorrected, c.CorrectedBeforeRun, c.UncorrectedBeforeRun)
+}
+
+// addressSummary describes where a RAM tool first found a fault, in each form
+// the tool gave.
+func addressSummary(a report.FailingAddress) string {
+	parts := []string{a.Tool}
+	for _, form := range []struct{ name, value string }{
+		{"physical", a.PhysicalAddress},
+		{"virtual", a.VirtualAddress},
+		{"buffer offset", a.BufferOffset},
+	} {
+		if form.value != "" {
+			parts = append(parts, form.name+" "+form.value)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func cmpVersion(v string) string {

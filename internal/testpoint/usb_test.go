@@ -1,6 +1,7 @@
 package testpoint
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -71,5 +72,50 @@ func TestWithNoReportPartitionTheRunHaltsShowingItsVerdict(t *testing.T) {
 	}
 	if got := machine.EndOfRunActions(); len(got) != 0 {
 		t.Errorf("end-of-Run actions %v, want none", got)
+	}
+}
+
+func TestSummaryRecordsECCFirstFailingAddressAndLaptopSafety(t *testing.T) {
+	machine := NewMachine(t)
+	partition := machine.MountReportPartition(DefaultReportPartition)
+	machine.SetCmdline("profile=" + ramProfile(t, "[ram]\nstressapptest = \"2m\"\n"))
+	machine.SetSMBIOS(SMBIOS{SystemSerial: "LAPTOP-1", ChassisType: chassisNotebook})
+	machine.SetEDAC(0, EDAC{Corrected: 3})
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+	machine.InstallTool("stressapptest", machine.SetEDACScript(0, EDAC{Corrected: 5})+StandInStressapptestMiscompare())
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := partition.OnlyRun(t)[1]
+	summary := partition.Summary(t, final.RunID)
+	for _, want := range []*regexp.Regexp{
+		regexp.MustCompile(`(?m)^ECC: .*2 corrected .*0 uncorrected`),
+		regexp.MustCompile(`(?m)^ECC: .*3 corrected.*before`),
+		regexp.MustCompile(`(?m)^First failing address: .*stressapptest.*physical 0x1234567008`),
+		regexp.MustCompile(`(?m)^Laptop safety: .*chassis type 10.*ramp-up`),
+	} {
+		if !want.MatchString(summary) {
+			t.Errorf("summary does not match %q:\n%s", want, summary)
+		}
+	}
+}
+
+func TestSummarySaysWhenECCIsNotExposed(t *testing.T) {
+	machine := NewMachine(t) // no EDAC
+	partition := machine.MountReportPartition(DefaultReportPartition)
+	machine.SetCmdline("profile=quick")
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := partition.OnlyRun(t)[1]
+	summary := partition.Summary(t, final.RunID)
+	if !regexp.MustCompile(`(?m)^ECC: +not exposed`).MatchString(summary) {
+		t.Errorf("summary does not say ECC is not exposed:\n%s", summary)
+	}
+	if strings.Contains(summary, "Laptop safety") || strings.Contains(summary, "First failing address") {
+		t.Errorf("summary of a desktop Run with no fault mentions laptop safety or a failing address:\n%s", summary)
 	}
 }
