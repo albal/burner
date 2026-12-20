@@ -58,6 +58,39 @@ func (s *progressScreen) show(p report.Progress, t report.Telemetry) {
 	s.write(lines)
 }
 
+// warning writes a warning: its first line prefixed "WARNING:", each
+// sentence wrapped to the screen width.
+func (s *progressScreen) warning(sentences ...string) {
+	var lines []string
+	for i, sentence := range sentences {
+		prefix := "          "
+		if i == 0 {
+			prefix = "WARNING:  "
+		}
+		lines = append(lines, wrapWords(prefix, sentence, screenCols)...)
+	}
+	s.write(lines)
+}
+
+// wrapWords wraps text after prefix, continuing on indented lines so none is
+// wider than width.
+func wrapWords(prefix, text string, width int) []string {
+	indent := strings.Repeat(" ", len(prefix))
+	var lines []string
+	line := prefix
+	for _, word := range strings.Fields(text) {
+		if line != prefix && line != indent && len(line)+1+len(word) > width {
+			lines = append(lines, line)
+			line = indent
+		}
+		if line != prefix && line != indent {
+			line += " "
+		}
+		line += word
+	}
+	return append(lines, line)
+}
+
 // verdict writes the Run's Verdict.
 func (s *progressScreen) verdict(v report.Verdict, abortReason string) {
 	lines := []string{

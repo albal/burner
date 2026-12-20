@@ -45,6 +45,10 @@ type Profile struct {
 	ECC ECC  `toml:"ecc"`
 	// Laptop sets the laptop safety rules.
 	Laptop Laptop `toml:"laptop"`
+	// Technician marks a Profile meant for a technician at the machine (USB
+	// or bench) rather than an unattended lane: such a Run also warns on
+	// screen when laptop safety rules apply.
+	Technician bool `toml:"technician"`
 	// Inject makes the Run an Injected Run: the controller treats one
 	// verification result as a mismatch. Test-only.
 	Inject bool `toml:"inject"`

@@ -47,6 +47,7 @@ name = "lane7"          # required
 version = "2024.3"      # required; any string
 end_of_run = "poweroff" # poweroff (default), reboot or halt
 inject = false          # test-only; true makes an Injected Run (default false)
+technician = false      # true marks a technician (USB/bench) Profile: on-screen laptop warning
 
 [heartbeat]
 interval = "30s"        # default 30s
@@ -67,6 +68,9 @@ memtester_loops = 1     # run memtester for this many loops; omit to skip
 
 [ecc]
 corrected_threshold = 0 # corrected ECC errors a Run tolerates; default 0
+
+[laptop]
+heavy_workloads = "ramp-up" # on laptops: ramp-up (default), full or abort
 ```
 
 Durations are Go duration strings: `90s`, `10m`, `1h30m`, `8h`.
@@ -86,8 +90,8 @@ Durations are Go duration strings: `90s`, `10m`, `1h30m`, `8h`.
 | `ram.memtester_loops`| How many loops `memtester` runs. One loop takes longer the more RAM is tested.                 |
 | `ecc.corrected_threshold` | How many corrected ECC errors during the Run are tolerated; more is a `FAIL`.            |
 | `inject`             | Test-only. `true` makes the Run an Injected Run (see below). Default `false`.                 |
-
-Later settings (laptop safety) are added as further keys and tables.
+| `technician`         | `true` marks a technician Profile, meant for someone at the machine (USB or bench) rather than an unattended lane. Default `false`. See Laptop safety. |
+| `laptop.heavy_workloads` | What heavy workloads do on a laptop: `ramp-up`, `full` or `abort` (see Laptop safety). |
 
 ## CPU workloads
 
@@ -122,6 +126,41 @@ temperature sensor and the throttle flags each `thermal.poll_interval`:
   reaching the critical temperature does not change the Verdict: the `final`
   Report gets a warning naming the hottest reading. Throttle flags that are
   `unknown` (e.g. under kernel lockdown) never produce a warning.
+
+## Laptop safety
+
+On the unattended line nobody is there to read a warning, so laptop safety is
+a Profile rule, not a prompt. Before the tests start, the controller decides
+whether the machine is a **laptop**:
+
+* its SMBIOS chassis type (`/sys/class/dmi/id/chassis_type`) is Portable (8),
+  Laptop (9), Notebook (10), Sub Notebook (14), Tablet (30), Convertible (31)
+  or Detachable (32); or
+* it has a system battery: a `/sys/class/power_supply` entry of type
+  `Battery` that is present and whose scope is not `Device` (a wireless
+  mouse's or keyboard's battery does not count).
+
+On a laptop, **heavy** workloads (`fp-simd`: AVX and wider SIMD) follow
+`laptop.heavy_workloads`:
+
+| Value               | Heavy workloads on a laptop                                                     |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `ramp-up` (default) | Stepped ramp-up: the workload's share of `cpu.duration` is split into four equal steps, run with stressor instances for 25%, 50% and 75% of the online CPUs, then at full load (one per CPU). |
+| `full`              | Full load at once, as on a desktop.                                             |
+| `abort`             | Not run: the Run ends with `ABORT` before any test, `abort_reason` saying the Profile does not run heavy workloads on laptops. |
+
+Other workloads, and every workload on a machine that is not a laptop, run as
+usual. A Profile without heavy workloads is unaffected, whatever the rule.
+
+The `final` Report of a Run on a laptop records the rules applied in
+`laptop_safety`, e.g.
+`{"detected_by": ["chassis type 10", "battery BAT0"], "heavy_workloads": "ramp-up", "ramp_up_instances": [2, 4, 6]}`
+(`ramp_up_instances` only when a ramp-up runs). A Run on any other machine
+has no `laptop_safety`.
+
+A **technician Profile** (`technician = true`) also shows a warning on the
+progress screen before the tests start, when it will run heavy workloads on a
+laptop. There is no prompt: the Run goes on unattended.
 
 ## Operator stop
 

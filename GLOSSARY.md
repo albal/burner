@@ -39,3 +39,11 @@ _Avoid_: Ping, keepalive, status update
 **Injected Run**:
 A Run whose Profile deliberately corrupts a verification result to prove the `FAIL` path; always flagged as such in its Report.
 _Avoid_: Fake failure, test failure
+
+**Technician Profile**:
+A Profile marked `technician = true`, meant for someone at the machine (USB or bench) rather than an unattended lane; it adds on-screen warnings but never prompts.
+_Avoid_: Interactive profile, bench mode
+
+**Stepped ramp-up**:
+Running a heavy (AVX) workload at increasing part loads before full load, the default on a laptop.
+_Avoid_: Warm-up, soft start

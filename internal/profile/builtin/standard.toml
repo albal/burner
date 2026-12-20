@@ -1,6 +1,6 @@
 # standard: the default lane check, about 1 hour.
 name = "standard"
-version = "3"
+version = "4"
 end_of_run = "poweroff"
 
 [heartbeat]
@@ -21,3 +21,6 @@ stressapptest = "30m"
 
 [ecc]
 corrected_threshold = 0
+
+[laptop]
+heavy_workloads = "ramp-up"

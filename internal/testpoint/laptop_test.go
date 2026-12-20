@@ -1,6 +1,7 @@
 package testpoint
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -197,5 +198,54 @@ func TestABORTForLaptopsDoesNotAffectADesktop(t *testing.T) {
 	}
 	if got := finalReport(t, collector).Verdict; got != "PASS" {
 		t.Errorf("final Verdict %q, want PASS", got)
+	}
+}
+
+// laptopWarning matches the on-screen laptop warning.
+var laptopWarning = regexp.MustCompile(`(?m)^WARNING: +laptop`)
+
+func TestTechnicianProfileWarnsOnScreenBeforeHeavyWorkloadsOnALaptop(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisNotebook, "technician = true\n")
+
+	res := machine.RunController(runTimeout)
+	if res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	warning := laptopWarning.FindStringIndex(res.Console)
+	if warning == nil {
+		t.Fatalf("console shows no laptop warning; console:\n%s", res.Console)
+	}
+	// Before the CPU stage, where the heavy workload runs, starts.
+	if test := strings.Index(res.Console, "Test:     cpu"); test < 0 || test < warning[0] {
+		t.Errorf("laptop warning not shown before the CPU stage; console:\n%s", res.Console)
+	}
+	for _, line := range strings.Split(res.Console, "\n") {
+		if len(line) > 80 {
+			t.Errorf("console line wider than 80 columns: %q", line)
+		}
+	}
+}
+
+func TestNoLaptopWarningForUnattendedProfilesOrDesktops(t *testing.T) {
+	for name, tc := range map[string]struct {
+		chassis int
+		extra   string
+	}{
+		"unattended Profile on a laptop":  {chassisNotebook, ""},
+		"technician Profile on a desktop": {chassisDesktop, "technician = true\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			collector := StartCollector(t)
+			machine := laptopTestMachine(t, collector, tc.chassis, tc.extra)
+
+			res := machine.RunController(runTimeout)
+			if res.ExitCode != 0 {
+				t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+			}
+			if laptopWarning.MatchString(res.Console) {
+				t.Errorf("console shows a laptop warning; console:\n%s", res.Console)
+			}
+		})
 	}
 }

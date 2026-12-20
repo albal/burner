@@ -11,9 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"runtime"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/albal/burner/internal/inventory"
@@ -129,7 +126,9 @@ func Run(ctx context.Context, cfg Config) int {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
-		runTests(ctx, cfg.Root, p, &final, onProgress, logf)
+		if rampUp, ok := laptopSafety(cfg.Root, p, &final, screen, logf); ok {
+			runTests(ctx, cfg.Root, p, rampUp, &final, onProgress, logf)
+		}
 	}
 
 	final.Envelope = envelope(report.KindFinal)
@@ -198,31 +197,15 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 // runTests runs the Profile's tests and records the Verdict in final: ABORT
 // if the Run was stopped (operator stop, critical temperature, a hung tool),
 // else FAIL if any test found a fault, else ABORT if any test could not
-// complete, else PASS. It calls onProgress as each test starts, and with
+// complete, else PASS. Heavy workloads ramp up through the rampUp instance
+// counts (see runWorkloads). It calls onProgress as each test starts, and with
 // heartbeat true every Heartbeat interval while it runs. A test that hangs
 // ends the Run as ABORT (see testRunner).
 //
 // While tests run, the machine's temperatures and throttle flags are checked
 // every thermal poll interval (see watchThermal): a sensor at the critical
 // temperature stops the Run; thermal throttling below it adds a warning.
-func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, onProgress func(progress report.Progress, heartbeat bool), logf func(string, ...any)) {
-	var rampUp []int
-	if by := inventory.DetectLaptop(root); len(by) > 0 {
-		rule := p.Laptop.HeavyWorkloads
-		logf("laptop (%s): heavy workloads rule %s", strings.Join(by, ", "), rule)
-		final.LaptopSafety = &report.LaptopSafety{DetectedBy: by, HeavyWorkloads: string(rule)}
-		switch heavy := slices.ContainsFunc(p.CPU.Workloads, func(w profile.Workload) bool { return heavyWorkloads[w] }); {
-		case rule == profile.AbortOnLaptop && heavy:
-			final.Verdict = report.ABORT
-			final.AbortReason = fmt.Sprintf("laptop (%s): the Profile does not run heavy workloads on laptops", strings.Join(by, ", "))
-			logf("%s", final.AbortReason)
-			return
-		case rule == profile.RampUp && heavy:
-			rampUp = rampUpSteps(root)
-			final.LaptopSafety.RampUpInstances = rampUp
-		}
-	}
-
+func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, rampUp []int, final *report.Final, onProgress func(progress report.Progress, heartbeat bool), logf func(string, ...any)) {
 	eccWatch := startECCWatch(root, logf)
 	// Cancelled, with the reason as its cause, when the Run must stop: an
 	// operator stop (ctx) or a critical temperature.
@@ -319,25 +302,6 @@ var workloadStressors = map[profile.Workload]stressng.Stressors{
 	profile.Cache:   stressng.Cache,
 	profile.FPSIMD:  stressng.FPSIMD,
 	profile.Mixed:   stressng.Mixed,
-}
-
-// heavyWorkloads are the workloads that draw the most power and heat (AVX
-// and wider SIMD): on a laptop they ramp up in steps.
-var heavyWorkloads = map[profile.Workload]bool{profile.FPSIMD: true}
-
-// rampUpPercents are the steps of a stepped ramp-up, as shares of the online
-// CPUs loaded, before full load.
-var rampUpPercents = []int{25, 50, 75}
-
-// rampUpSteps returns the instance counts of a stepped ramp-up on this
-// machine: rampUpPercents of its online CPUs, at least one each.
-func rampUpSteps(root sysroot.Root) []int {
-	cpus := cmp.Or(inventory.OnlineCPUs(root), runtime.NumCPU())
-	steps := make([]int, len(rampUpPercents))
-	for i, pct := range rampUpPercents {
-		steps[i] = max(1, (cpus*pct+99)/100)
-	}
-	return steps
 }
 
 // runWorkloads runs the workloads one after another, sharing the duration

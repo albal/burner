@@ -22,7 +22,7 @@ func TestBuiltInProfileIsRecordedInEveryReport(t *testing.T) {
 			reports := collector.OnlyRun(t)
 			assertKinds(t, reports, "started", "final")
 			for _, r := range reports {
-				assertProfile(t, r, name, "3")
+				assertProfile(t, r, name, "4")
 			}
 			if got := reports[1].Verdict; got != "PASS" {
 				t.Errorf("final Verdict %q, want PASS", got)
