@@ -37,6 +37,9 @@ func TestUndeliverableFinalReportHaltsShowingVerdictAndRunID(t *testing.T) {
 	if !greenBackground.MatchString(res.Output) {
 		t.Errorf("halt screen is not colour-coded green for PASS; output:\n%q", res.Output)
 	}
+	if got := machine.EndOfRunActions(); len(got) != 1 || got[0] != "halt" {
+		t.Errorf("end-of-Run actions %v, want [halt] after the halt screen", got)
+	}
 }
 
 func TestReportsReachACollectorThatIsBrieflyUnavailable(t *testing.T) {

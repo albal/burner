@@ -33,8 +33,9 @@ the machine has powered off.
 
 The end-of-Run action follows once the final Report is written. If it cannot
 be written (no partition mounted, e.g. a CD-ROM boot, or the partition is
-full or read-only), the Run still runs, then halts on the full-screen Verdict
-and Run ID (exit code 2), as for an undeliverable Collector Report.
+full or read-only), the Run still runs, then shows the full-screen Verdict
+and Run ID and runs `halt` (exit code 2), as for an undeliverable Collector
+Report.
 
 ## Progress screen
 

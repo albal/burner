@@ -34,7 +34,7 @@ type Config struct {
 const (
 	ExitDelivered   = 0 // the Run reached a Verdict, its final Report was delivered and the end-of-Run action was taken
 	ExitError       = 1 // the Run could not start, or the end-of-Run action failed
-	ExitUndelivered = 2 // the final Report could not be delivered; the Verdict is on the halt screen
+	ExitUndelivered = 2 // the final Report could not be delivered; the Verdict is on the halt screen and the machine halted
 )
 
 // ErrOperatorStop is the cancellation cause of an operator stop (see Run).
@@ -42,7 +42,8 @@ var ErrOperatorStop = errors.New("operator stop")
 
 // Run performs one Run and returns the process exit code (see ExitDelivered
 // and friends). The end-of-Run action is taken only once the final Report is
-// delivered; otherwise the halt screen is shown instead.
+// delivered; otherwise the halt screen is shown and the machine halted
+// instead.
 //
 // Cancelling ctx is an operator stop: the running test is killed and the Run
 // ends with an ABORT Verdict whose abort_reason is ctx's cancellation cause.
@@ -146,6 +147,11 @@ func Run(ctx context.Context, cfg Config) int {
 	if err := dest.deliver(ctx, report.KindFinal, final); err != nil {
 		logf("delivering final Report: %v; halting", err)
 		showHalt(cfg.Console, final.Verdict, runID, dest)
+		// Halt, whatever the Profile's end-of-Run action, so the Verdict stays
+		// on screen.
+		if err := endOfRun(ctx, profile.Halt); err != nil {
+			logf("halting: %v", err)
+		}
 		return ExitUndelivered
 	}
 

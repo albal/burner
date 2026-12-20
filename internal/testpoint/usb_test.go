@@ -70,8 +70,10 @@ func TestWithNoReportPartitionTheRunHaltsShowingItsVerdict(t *testing.T) {
 	if m[1] != "PASS" {
 		t.Errorf("halt screen shows Verdict %s, want PASS", m[1])
 	}
-	if got := machine.EndOfRunActions(); len(got) != 0 {
-		t.Errorf("end-of-Run actions %v, want none", got)
+	// The Profile's end-of-Run action is not taken: the machine halts so the
+	// Verdict stays on screen.
+	if got := machine.EndOfRunActions(); len(got) != 1 || got[0] != "halt" {
+		t.Errorf("end-of-Run actions %v, want [halt]", got)
 	}
 }
 

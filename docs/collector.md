@@ -37,8 +37,10 @@ the file cannot be read, the controller does not start the Run.
 The controller retries each Report with increasing delays (1 s, doubling, up to
 30 s between attempts) for **10 minutes**. If the `started` Report cannot be
 delivered, the Run still goes ahead. If the `final` Report cannot be delivered,
-the controller halts and fills the console with the Verdict (green `PASS`, red
-`FAIL`, yellow `ABORT`) and the Run ID, so an operator can record them by hand.
+the controller fills the console with the Verdict (green `PASS`, red
+`FAIL`, yellow `ABORT`) and the Run ID, so an operator can record them by hand,
+then runs `halt` (from `PATH`, as for the other end-of-Run actions) instead of
+the Profile's end-of-Run action.
 By then the Collector will already have timed the Run out as `ABORT`.
 
 ## Heartbeats and the missed-Heartbeat timeout
