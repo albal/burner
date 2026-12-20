@@ -129,7 +129,7 @@ func Run(ctx context.Context, cfg Config) int {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
-		if rampUp, ok := laptopSafety(cfg.Root, p, &final, screen, logf); ok {
+		if rampUp, ok := laptopSafety(cfg.Root, p, attended(p, dest), &final, screen, logf); ok {
 			runTests(ctx, cfg.Root, p, rampUp, &final, onProgress, logf)
 		}
 	}
@@ -154,6 +154,14 @@ func Run(ctx context.Context, cfg Config) int {
 		return ExitError
 	}
 	return ExitDelivered
+}
+
+// attended reports whether someone is likely at the machine to read on-screen
+// warnings: the Profile is a technician Profile, or the Run writes its
+// Reports to the USB Report partition (a USB or bench Run, no report_url=).
+func attended(p profile.Profile, dest destination) bool {
+	_, usb := dest.(*usbWriter)
+	return p.Technician || usb
 }
 
 // destination is where a Run's Reports go: a Collector (report_url=) or the

@@ -30,8 +30,9 @@ var rampUpPercents = []int{25, 50, 75}
 //   - full: returns no steps;
 //   - abort: ends the Run as ABORT and returns ok false: no test runs.
 //
-// A technician Profile also shows a warning on screen before any test.
-func laptopSafety(root sysroot.Root, p profile.Profile, final *report.Final, screen *progressScreen, logf func(string, ...any)) (rampUp []int, ok bool) {
+// When someone is at the machine (attended: a technician Profile, or a Run
+// with no report_url=) it also shows a warning on screen before any test.
+func laptopSafety(root sysroot.Root, p profile.Profile, attended bool, final *report.Final, screen *progressScreen, logf func(string, ...any)) (rampUp []int, ok bool) {
 	by := inventory.DetectLaptop(root)
 	if len(by) == 0 {
 		return nil, true
@@ -54,7 +55,7 @@ func laptopSafety(root sysroot.Root, p profile.Profile, final *report.Final, scr
 		rampUp = rampUpSteps(root)
 		final.LaptopSafety.RampUpInstances = rampUp
 	}
-	if p.Technician {
+	if attended {
 		how := "run at full load: the Profile switched the ramp-up off"
 		if rampUp != nil {
 			how = "ramp up in steps"

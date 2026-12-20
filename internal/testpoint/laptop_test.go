@@ -249,3 +249,21 @@ func TestNoLaptopWarningForUnattendedProfilesOrDesktops(t *testing.T) {
 		})
 	}
 }
+
+func TestUSBRunWarnsOnScreenBeforeHeavyWorkloadsOnALaptop(t *testing.T) {
+	machine := NewMachine(t)
+	machine.MountReportPartition(DefaultReportPartition)
+	// No report_url=: booted from USB or on a bench, so someone is there.
+	machine.SetCmdline("profile=" + cpuProfile(t, 4*time.Second, `workloads = ["fp-simd"]`, ""))
+	machine.SetSMBIOS(SMBIOS{SystemSerial: "LAPTOP-1", ChassisType: chassisNotebook})
+	machine.SetOnlineCPUs("0-7")
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+
+	res := machine.RunController(runTimeout)
+	if res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if !laptopWarning.MatchString(res.Console) {
+		t.Errorf("console shows no laptop warning for a USB Run; console:\n%s", res.Console)
+	}
+}

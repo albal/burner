@@ -47,7 +47,7 @@ name = "lane7"          # required
 version = "2024.3"      # required; any string
 end_of_run = "poweroff" # poweroff (default), reboot or halt
 inject = false          # test-only; true makes an Injected Run (default false)
-technician = false      # true marks a technician (USB/bench) Profile: on-screen laptop warning
+technician = false      # true marks a technician (USB/bench) Profile: on-screen laptop warning even with report_url=
 
 [heartbeat]
 interval = "30s"        # default 30s
@@ -158,9 +158,12 @@ The `final` Report of a Run on a laptop records the rules applied in
 (`ramp_up_instances` only when a ramp-up runs). A Run on any other machine
 has no `laptop_safety`.
 
-A **technician Profile** (`technician = true`) also shows a warning on the
+When someone is likely at the machine, the Run also shows a warning on the
 progress screen before the tests start, when it will run heavy workloads on a
-laptop. There is no prompt: the Run goes on unattended.
+laptop: with a **technician Profile** (`technician = true`), or with no
+`report_url=` (a USB or bench Run, writing its Reports to the USB Report
+partition), whatever the Profile. There is no prompt: the Run goes on
+unattended.
 
 ## Operator stop
 
