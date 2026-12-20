@@ -123,7 +123,7 @@ func Run(ctx context.Context, cfg Config) int {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
-		runTests(ctx, p, &final, heartbeat, logf)
+		runTests(ctx, cfg.Root, p, &final, heartbeat, logf)
 	}
 
 	final.Envelope = envelope(report.KindFinal)
@@ -153,12 +153,14 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 }
 
 // runTests runs the Profile's tests and records the Verdict in final. While a
-// test runs, heartbeat is called every Heartbeat interval.
+// test runs, heartbeat is called every Heartbeat interval, and the machine's
+// temperatures are checked every thermal poll interval: a sensor at the
+// critical temperature stops the test and the Run is ABORT.
 //
 // A test still running its planned duration plus the missed-Heartbeat timeout
 // is hung: Heartbeats stop, so the Collector times the Run out even if the
 // tool cannot be killed, and the tool is killed.
-func runTests(ctx context.Context, p profile.Profile, final *report.Final, heartbeat func(report.Progress), logf func(string, ...any)) {
+func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, heartbeat func(report.Progress), logf func(string, ...any)) {
 	planned := p.CPU.Duration.Duration
 	limit := planned + p.Heartbeat.Timeout()
 	toolCtx, cancelTool := context.WithTimeout(ctx, limit)
@@ -167,8 +169,20 @@ func runTests(ctx context.Context, p profile.Profile, final *report.Final, heart
 	stopHeartbeats := startHeartbeats(toolCtx, p.Heartbeat.Interval.Duration, func() {
 		heartbeat(report.Progress{Test: "cpu", ElapsedSeconds: time.Since(start).Seconds(), PlannedSeconds: planned.Seconds()})
 	})
+	var critical *criticalTemperature
+	stopThermal := watchThermal(toolCtx, root, p.Thermal, func(c criticalTemperature) {
+		critical = &c
+		cancelTool()
+	})
 	outcome, err := runWorkloads(toolCtx, p.CPU.Workloads, planned)
+	stopThermal()
 	stopHeartbeats()
+	if critical != nil {
+		logf("%v; stopped the CPU stage\n%s", critical, outcome.Output)
+		final.Verdict = report.ABORT
+		final.AbortReason = critical.Error()
+		return
+	}
 	if err == nil && p.Inject {
 		// An Injected Run: treat one verification result as a mismatch, so the
 		// rest of the Run sees it exactly as it would a real one.

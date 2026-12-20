@@ -39,6 +39,7 @@ type Profile struct {
 	EndOfRun  EndOfRun  `toml:"end_of_run"`
 	Heartbeat Heartbeat `toml:"heartbeat"`
 	CPU       CPU       `toml:"cpu"`
+	Thermal   Thermal   `toml:"thermal"`
 	// Inject makes the Run an Injected Run: the controller treats one
 	// verification result as a mismatch. Test-only.
 	Inject bool `toml:"inject"`
@@ -80,6 +81,19 @@ const (
 // choose runs them.
 var AllWorkloads = []Workload{Integer, Cache, FPSIMD, Mixed}
 
+// Thermal sets the thermal abort threshold.
+type Thermal struct {
+	// CriticalCelsius: a Run whose machine has any hwmon temperature sensor
+	// at or above it stops with an ABORT Verdict.
+	CriticalCelsius float64 `toml:"critical_celsius"`
+	// PollInterval is how often temperatures and throttle flags are checked
+	// while tests run.
+	PollInterval Duration `toml:"poll_interval"`
+}
+
+// DefaultThermal is the Thermal setting of a Profile that leaves it out.
+var DefaultThermal = Thermal{CriticalCelsius: 95, PollInterval: Duration{time.Second}}
+
 // Duration is a time.Duration written in TOML as a Go duration string ("30s",
 // "10m", "8h").
 type Duration struct{ time.Duration }
@@ -98,7 +112,7 @@ var DefaultHeartbeat = Heartbeat{Interval: Duration{30 * time.Second}, Missed: 3
 
 // defaults are the values a Profile gets for settings it leaves out.
 func defaults() Profile {
-	return Profile{EndOfRun: PowerOff, Heartbeat: DefaultHeartbeat}
+	return Profile{EndOfRun: PowerOff, Heartbeat: DefaultHeartbeat, Thermal: DefaultThermal}
 }
 
 // Parse decodes and validates a Profile. Unknown keys are an error, so a
@@ -146,6 +160,12 @@ func (p Profile) validate() error {
 	}
 	if p.CPU.Duration.Duration < time.Second {
 		errs = append(errs, errors.New("cpu.duration must be at least 1s"))
+	}
+	if p.Thermal.CriticalCelsius <= 0 {
+		errs = append(errs, errors.New("thermal.critical_celsius must be positive"))
+	}
+	if p.Thermal.PollInterval.Duration <= 0 {
+		errs = append(errs, errors.New("thermal.poll_interval must be positive"))
 	}
 	if p.CPU.Workloads != nil && len(p.CPU.Workloads) == 0 {
 		errs = append(errs, errors.New("cpu.workloads must not be empty"))

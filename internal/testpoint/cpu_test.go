@@ -147,3 +147,71 @@ func finalReport(t *testing.T, c *Collector) Report {
 	t.Fatalf("Report kinds %v, want a final Report last", kinds(reports))
 	return Report{}
 }
+
+// thermalTable is a Profile [thermal] table with a fast poll, so tests see a
+// temperature change within a fraction of a second.
+const thermalTable = `
+[thermal]
+critical_celsius = 90
+poll_interval = "50ms"
+`
+
+// coolMachine is a fake Intel machine running well below 90 °C, with readable
+// MSRs reporting no throttling.
+func coolMachine(t *testing.T, c *Collector, profileURL string) *Machine {
+	m := NewMachine(t)
+	m.SetCmdline("report_url=" + c.URL + " profile=" + profileURL)
+	m.AddHwmonTemp("hwmon0", "acpitz", "temp1", "", 40000)
+	m.AddHwmonTemp("hwmon1", "coretemp", "temp1", "Package id 0", 62000)
+	m.AddHwmonTemp("hwmon1", "coretemp", "temp2", "Core 0", 60000)
+	m.SetLockdown("[none] integrity confidentiality")
+	m.SetMSR(0, msrThermStatus, 0)
+	return m
+}
+
+func TestReachingCriticalTemperatureStopsTheRunAsABORT(t *testing.T) {
+	collector := StartCollector(t)
+	machine := coolMachine(t, collector, cpuProfile(t, time.Minute, "", thermalTable))
+	machine.InstallTool("stress-ng", StandInStressNGHang())
+
+	controller := machine.StartController(runTimeout)
+	collector.WaitForReport(t, "heartbeat", 10*time.Second)
+	// The package heats up to the Profile's critical temperature mid-Run.
+	machine.AddHwmonTemp("hwmon1", "coretemp", "temp1", "Package id 0", 90000)
+	start := time.Now()
+	res := controller.Wait()
+
+	if res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Errorf("Run took %v to stop after reaching the critical temperature", waited)
+	}
+	final := finalReport(t, collector)
+	if final.Verdict != "ABORT" {
+		t.Errorf("final Verdict %q, want ABORT", final.Verdict)
+	}
+	assertAbortReasonMentions(t, final, "critical temperature")
+	assertAbortReasonMentions(t, final, "Package id 0")
+	if got := machine.EndOfRunActions(); len(got) != 1 || got[0] != "poweroff" {
+		t.Errorf("end-of-Run actions %v, want [poweroff]", got)
+	}
+}
+
+func TestStayingBelowCriticalTemperatureCanPASS(t *testing.T) {
+	collector := StartCollector(t)
+	machine := coolMachine(t, collector, cpuProfile(t, time.Minute, "", thermalTable))
+	machine.AddHwmonTemp("hwmon1", "coretemp", "temp1", "Package id 0", 89000)
+	machine.InstallTool("stress-ng", StandInStressNGPassAfter(300*time.Millisecond))
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := finalReport(t, collector)
+	if final.Verdict != "PASS" {
+		t.Errorf("final Verdict %q, want PASS; abort_reason %v", final.Verdict, final.Get(t, "abort_reason"))
+	}
+	if w := final.List(t, "warnings"); len(w) != 0 {
+		t.Errorf("warnings %v, want none", w)
+	}
+}
