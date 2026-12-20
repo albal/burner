@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ramProfile serves a Profile with a minimal CPU stage followed by extra
+// ramProfile serves a Profile with minimal CPU verification followed by extra
 // TOML (the [ram] and [ecc] tables under test) and returns its profile=
 // selector.
 func ramProfile(t *testing.T, extra string) string {
@@ -186,7 +186,7 @@ func TestBuiltInProfilesVerifyRAM(t *testing.T) {
 }
 
 // fastHeartbeatRAMProfile serves a Profile with short Heartbeat settings, a
-// 1s CPU stage and stressapptest for the given duration.
+// 1s of CPU verification and stressapptest for the given duration.
 func fastHeartbeatRAMProfile(t *testing.T, stressapptest time.Duration) string {
 	pxe := servePXEProfiles(t, map[string]string{"/fast-ram.toml": fmt.Sprintf(`
 name = "fast-heartbeat-ram"

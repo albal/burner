@@ -200,7 +200,7 @@ type Final struct {
 	Errors         ErrorCounts `json:"errors"`
 	ElapsedSeconds float64     `json:"elapsed_seconds"`
 	Warnings       []string    `json:"warnings"`
-	// RAM describes the RAM verification stage; absent if the Profile has
+	// RAM describes RAM verification; absent if the Profile has
 	// none.
 	RAM *RAM `json:"ram,omitempty"`
 	// FirstFailingAddress is where RAM verification first found a fault;
@@ -264,7 +264,7 @@ type FailingAddress struct {
 	BufferOffset string `json:"buffer_offset,omitempty"`
 }
 
-// RAM is what the RAM verification stage tested.
+// RAM is what RAM verification tested.
 type RAM struct {
 	// TestedMB is how much RAM, in MiB, each RAM tool tested: the Profile's
 	// share of the machine's free RAM.

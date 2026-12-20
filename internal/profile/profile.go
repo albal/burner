@@ -40,7 +40,7 @@ type Profile struct {
 	Heartbeat Heartbeat `toml:"heartbeat"`
 	CPU       CPU       `toml:"cpu"`
 	Thermal   Thermal   `toml:"thermal"`
-	// RAM is the RAM verification stage; nil if the Profile has no [ram].
+	// RAM sets RAM verification; nil if the Profile has no [ram].
 	RAM *RAM `toml:"ram"`
 	ECC ECC  `toml:"ecc"`
 	// Laptop sets the laptop safety rules.
@@ -75,7 +75,7 @@ func (h Heartbeat) Timeout() time.Duration {
 	return time.Duration(h.Missed) * h.Interval.Duration
 }
 
-// CPU sets the CPU verification stage.
+// CPU sets CPU verification.
 type CPU struct {
 	Duration Duration `toml:"duration"`
 	// Workloads are run one after another, in order, sharing Duration
@@ -131,7 +131,7 @@ const (
 // DefaultThermal is the Thermal setting of a Profile that leaves it out.
 var DefaultThermal = Thermal{CriticalCelsius: 95, PollInterval: Duration{time.Second}}
 
-// RAM sets the RAM verification stage: which tools test how much of the
+// RAM sets RAM verification: which tools test how much of the
 // machine's free RAM, and for how long. At least one tool must be set.
 type RAM struct {
 	// FreePercent is the share of free RAM (MemAvailable) each tool tests.

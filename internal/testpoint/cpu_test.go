@@ -78,7 +78,7 @@ func TestProfileSelectsVerifiedCPUWorkloads(t *testing.T) {
 		if !strings.Contains(" "+call+" ", " --verify ") {
 			t.Errorf("workload %d ran without --verify: %s", i, call)
 		}
-		// The CPU stage's duration is shared between the workloads.
+		// CPU verification's duration is shared between the workloads.
 		if !strings.Contains(call, "--timeout 1s") {
 			t.Errorf("workload %d: want --timeout 1s (4s shared by 4 workloads): %s", i, call)
 		}
@@ -299,9 +299,9 @@ func assertThrottleWarning(t *testing.T, final Report, want bool) {
 		t.Errorf("warnings %v, want none", warnings)
 	case want && (len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "thermal throttling")):
 		t.Errorf("warnings %v, want one about thermal throttling", warnings)
-	case want && strings.Contains(fmt.Sprint(warnings[0]), "CPU stage"):
-		// Throttling is watched during RAM verification too.
-		t.Errorf("warning %q blames the CPU stage", warnings[0])
+	case want && strings.Contains(fmt.Sprint(warnings[0]), "stage"):
+		// Stage means only Stage A or B; the watch covers RAM verification too.
+		t.Errorf("warning %q calls a test a stage (Stage means Stage A or B)", warnings[0])
 	}
 }
 

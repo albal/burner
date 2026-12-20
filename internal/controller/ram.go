@@ -16,9 +16,9 @@ import (
 // GiB.
 const memtesterMaxPerGiB = 30 * time.Minute
 
-// verifyRAM runs the RAM verification stage (ADR-0002) over the Profile's
+// verifyRAM runs RAM verification (ADR-0002) over the Profile's
 // share of free RAM and adds what it found to final. It returns an error when
-// the stage could not complete.
+// RAM verification could not complete.
 func verifyRAM(tests *testRunner, root sysroot.Root, r profile.RAM, final *report.Final) error {
 	logf := tests.logf
 	freeMB, err := ramtest.FreeMB(root)

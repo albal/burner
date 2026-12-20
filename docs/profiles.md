@@ -54,7 +54,7 @@ interval = "30s"        # default 30s
 missed = 3              # Heartbeats the Collector may miss before ABORT; default 3
 
 [cpu]
-duration = "10m"        # required; how long the CPU stage runs (at least 1s)
+duration = "10m"        # required; how long CPU verification runs (at least 1s)
 workloads = ["integer", "cache", "fp-simd", "mixed"] # default: all four, in this order
 
 [thermal]
@@ -81,11 +81,11 @@ Durations are Go duration strings: `90s`, `10m`, `1h30m`, `8h`.
 | `end_of_run`         | What the machine does after its `final` Report is delivered (see below).                      |
 | `heartbeat.interval` | How often the Run sends a Heartbeat.                                                          |
 | `heartbeat.missed`   | How many Heartbeats the Collector may miss before it gives the Run an `ABORT` Verdict. Both Heartbeat settings are sent to the Collector in the `started` Report. |
-| `cpu.duration`       | How long the CPU verification stage runs, shared equally between its workloads.               |
+| `cpu.duration`       | How long CPU verification runs, shared equally between its workloads.               |
 | `cpu.workloads`      | Which CPU workloads run, one after another, in the order given (see CPU workloads). Must not be empty. |
 | `thermal.critical_celsius` | Critical temperature in °C (see Thermal rules).                                         |
 | `thermal.poll_interval`    | How often temperatures and throttle flags are checked while tests run.                  |
-| `ram.free_percent`   | How much of the machine's free RAM (`MemAvailable` when the stage starts) each RAM tool tests. The rest is left to the kernel and the controller. |
+| `ram.free_percent`   | How much of the machine's free RAM (`MemAvailable` when RAM verification starts) each RAM tool tests. The rest is left to the kernel and the controller. |
 | `ram.stressapptest`  | How long `stressapptest` runs. At least one of `ram.stressapptest` and `ram.memtester_loops` must be set. |
 | `ram.memtester_loops`| How many loops `memtester` runs. One loop takes longer the more RAM is tested.                 |
 | `ecc.corrected_threshold` | How many corrected ECC errors during the Run are tolerated; more is a `FAIL`.            |
@@ -116,7 +116,7 @@ stress-ng error, means CPU verification did not complete: `ABORT`.
 
 ## Thermal rules
 
-While tests run (CPU and RAM stages), the controller reads every hwmon
+While tests run (CPU and RAM verification), the controller reads every hwmon
 temperature sensor and the throttle flags each `thermal.poll_interval`:
 
 * A sensor at or above `thermal.critical_celsius` kills the running test at
@@ -187,7 +187,7 @@ Report: the Collector then times the Run out as `ABORT`.
 
 `inject = true` proves that a machine's whole detection → `FAIL` → Report path
 works, end to end, without faulty hardware. The tests run as usual; then the
-controller treats one real verification result (the CPU stage's) as a
+controller treats one real verification result (CPU verification's) as a
 mismatch, so the Run counts it in `errors.verification_mismatches` and reaches
 the Verdict `FAIL` exactly as it would for a genuine error. If a test cannot
 complete, the Run is still `ABORT`.
@@ -202,7 +202,7 @@ The built-in `inject` Profile is a short Injected Run: boot with
 ## RAM verification and ECC errors
 
 RAM is verified from Linux in Stage B ([ADR-0002](adr/0002-unattended-ram-testing-in-stage-b.md)),
-after the CPU stage, with `stressapptest` and then `memtester` as the Profile
+after CPU verification, with `stressapptest` and then `memtester` as the Profile
 sets. Linux cannot test the memory the kernel itself occupies.
 
 | Finding                                                              | Verdict |
@@ -210,7 +210,7 @@ sets. Linux cannot test the memory the kernel itself occupies.
 | A RAM tool reports a miscompare or failed test                       | `FAIL`  |
 | Any uncorrected ECC error, during the Run or since boot              | `FAIL`  |
 | More corrected ECC errors during the Run than `ecc.corrected_threshold` | `FAIL`  |
-| A RAM tool cannot run or fails for a reason other than a fault found | `ABORT` (unless another stage found a fault) |
+| A RAM tool cannot run or fails for a reason other than a fault found | `ABORT` (unless other verification found a fault) |
 
 Miscompares add to `errors.verification_mismatches` in the `final` Report.
 `first_failing_address` says where the first one was, in whichever forms the

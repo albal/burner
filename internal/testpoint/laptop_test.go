@@ -216,9 +216,9 @@ func TestTechnicianProfileWarnsOnScreenBeforeHeavyWorkloadsOnALaptop(t *testing.
 	if warning == nil {
 		t.Fatalf("console shows no laptop warning; console:\n%s", res.Console)
 	}
-	// Before the CPU stage, where the heavy workload runs, starts.
+	// Before CPU verification, where the heavy workload runs, starts.
 	if test := strings.Index(res.Console, "Test:     cpu"); test < 0 || test < warning[0] {
-		t.Errorf("laptop warning not shown before the CPU stage; console:\n%s", res.Console)
+		t.Errorf("laptop warning not shown before CPU verification; console:\n%s", res.Console)
 	}
 	for _, line := range strings.Split(res.Console, "\n") {
 		if len(line) > 80 {
