@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/albal/burner/internal/inventory"
 	"github.com/albal/burner/internal/profile"
 	"github.com/albal/burner/internal/report"
 	"github.com/albal/burner/internal/stressng"
@@ -74,6 +75,7 @@ func Run(ctx context.Context, cfg Config) int {
 		p.EndOfRun = profile.PowerOff
 	}
 	runID := newRunID()
+	machineID := inventory.ReadMachineID(cfg.Root)
 	start := time.Now()
 	envelope := func(kind report.Kind) report.Envelope {
 		return report.Envelope{
@@ -82,6 +84,7 @@ func Run(ctx context.Context, cfg Config) int {
 			RunID:         runID,
 			SentAt:        time.Now().UTC(),
 			Profile:       ref,
+			Machine:       machineID,
 		}
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, reportURL)
@@ -89,13 +92,15 @@ func Run(ctx context.Context, cfg Config) int {
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
 	// A Run whose started Report is lost still runs: its Verdict may yet reach
 	// the Collector in the final Report.
-	if err := sender.deliver(ctx, report.KindStarted, report.Started{
-		Envelope: envelope(report.KindStarted),
+	started := report.Started{
+		Envelope:  envelope(report.KindStarted),
+		Inventory: inventory.Read(cfg.Root),
 		Heartbeat: report.HeartbeatSettings{
 			IntervalSeconds: p.Heartbeat.Interval.Seconds(),
 			Missed:          p.Heartbeat.Missed,
 		},
-	}); err != nil {
+	}
+	if err := sender.deliver(ctx, report.KindStarted, started); err != nil {
 		logf("delivering started Report: %v; continuing the Run", err)
 		final.Warnings = append(final.Warnings, fmt.Sprintf("started Report was not delivered: %v", err))
 	}
