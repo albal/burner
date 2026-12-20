@@ -8,6 +8,8 @@ State as of 2026-12-20. Read this first when picking up the remaining work.
 - Remaining: **#12** Bootable Stage B image (USB/CD) with QEMU tests → **#13** PXE bundle; **#14** Boot menu with Stage A (blocked by #12); **#15** Release pipeline and definition of done (blocked by everything). Read them with `gh issue view N -R albal/burner`.
 - These were deferred because the original Mac (arm64) had no container runtime or QEMU.
 - Branch for the new work from `burner-v1` (or from `main` once PR #16 is merged).
+- **#12 is done** on branch `image-stage-b` (from `burner-v1`): `make iso` builds the ISO with Docker or Podman, and `make test-qemu` runs test point 2 (three QEMU/OVMF Secure Boot tests, about 14 minutes with KVM). See `docs/stage-b-image.md`. CI runs it in `.github/workflows/ci.yml`; that workflow has not yet run on GitHub.
+- For #13: Debian's signed GRUB images are `gcdx64.efi.signed` (CD; prefix `/boot/grub`, used for USB/CD), `grubx64.efi.signed` (prefix `/EFI/debian`) and `grubnetx64.efi.signed` (netboot). Their prefixes are compiled in and not visible as plain strings; check the netboot one by booting it in QEMU (`-netdev user,tftp=...,bootfile=...`).
 
 ## Workstation setup (x86-64 Linux, Debian/Ubuntu names)
 

@@ -1,0 +1,13 @@
+#!/bin/sh
+# poweroff, reboot and halt for the controller's end-of-Run action. There is
+# no init system to ask, so unmount the Report partition cleanly and call the
+# kernel directly.
+action=${0##*/}
+[ "$action" = burner-end ] && action=${1:-halt}
+sync
+umount -a -r -t vfat 2>/dev/null
+sync
+case $action in
+poweroff|reboot|halt) exec busybox "$action" -f ;;
+*) echo "burner-end: unknown action $action" >&2; exit 2 ;;
+esac

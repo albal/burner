@@ -1,0 +1,99 @@
+#!/bin/sh
+# Stage B init (PID 1). Prepares the machine, then runs the controller,
+# which ends the Run with poweroff, reboot or halt (see burner-end).
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+exec </dev/console >/dev/console 2>&1
+
+# Messages and the progress screen go to every console the kernel uses (VGA
+# and serial), not only the last console= one that /dev/console points at.
+consoles=
+for c in $(cat /sys/class/tty/console/active 2>/dev/null); do
+	[ -c "/dev/$c" ] && consoles="$consoles /dev/$c"
+done
+[ -n "$consoles" ] || consoles=/dev/console
+
+say() { echo "burner-init: $*" | tee $consoles >/dev/null; }
+
+# The kernel parameters init acts on; the controller reads the rest itself.
+report_url= report_dir=/mnt/burner-reports profile=
+for arg in $(cat /proc/cmdline); do
+	case $arg in
+	report_url=*) report_url=${arg#report_url=} ;;
+	report_dir=*) report_dir=${arg#report_dir=} ;;
+	profile=*) profile=${arg#profile=} ;;
+	esac
+done
+
+# Load drivers for the hardware present, by modalias. Loading a bus driver
+# (e.g. xHCI) brings new devices, so go round a few times.
+coldplug() {
+	for i in 1 2 3; do
+		cat /sys/bus/*/devices/*/modalias 2>/dev/null | sort -u | xargs -r modprobe -qab 2>/dev/null
+		sleep 1
+	done
+}
+say "loading drivers"
+coldplug
+# Telemetry, inventory and ECC modules that no modalias loads (docs/research/).
+for m in msr cpuid coretemp k10temp battery ee1004 spd5118 i2c-dev; do
+	modprobe -q "$m" 2>/dev/null
+done
+
+# Network: needed for a Collector or a Profile served over HTTP.
+case $report_url$profile in
+*://*)
+	say "starting network"
+	for dev in /sys/class/net/*; do
+		ifc=${dev##*/}
+		[ "$ifc" = lo ] && continue
+		[ -e "$dev/device" ] || continue
+		ip link set "$ifc" up
+		udhcpc -i "$ifc" -q -n -t 10 -T 2 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 &
+	done
+	wait
+	ip link set lo up
+	ip -4 -o addr show | grep -v ' lo ' | while read -r _ ifc _ addr _; do say "$ifc $addr"; done
+	;;
+esac
+
+# Without a Collector, Reports go to the USB stick's Report partition.
+if [ -z "$report_url" ]; then
+	part=
+	for i in $(seq 15); do
+		part=$(findfs LABEL=BURNERRPT 2>/dev/null) && break
+		sleep 1
+		[ "$i" = 5 ] && coldplug
+	done
+	if [ -n "$part" ]; then
+		mkdir -p "$report_dir"
+		if mount -t vfat -o rw,noatime,flush,iocharset=utf8 "$part" "$report_dir"; then
+			say "Reports go to $part"
+		else
+			# An empty directory in RAM would take Reports that are lost at
+			# power-off; without it the controller halts showing the Verdict.
+			rmdir "$report_dir"
+			say "cannot mount the Report partition $part"
+		fi
+	else
+		say "no Report partition found"
+	fi
+fi
+
+say "starting burner $(cat /etc/burner-version)"
+set -o pipefail
+burner -root / | tee $consoles >/dev/null
+code=$?
+
+# The controller normally ends the Run itself; this is reached only when its
+# end-of-Run action failed. PID 1 must not exit.
+say "burner exited with code $code; halting"
+burner-end halt
+while :; do sleep 3600; done
