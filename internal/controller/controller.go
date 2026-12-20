@@ -85,6 +85,7 @@ func Run(ctx context.Context, cfg Config) int {
 			SentAt:        time.Now().UTC(),
 			Profile:       ref,
 			Machine:       machineID,
+			Injected:      p.Inject,
 		}
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, reportURL)
@@ -142,6 +143,12 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 // runTests runs the Profile's tests and records the Verdict in final.
 func runTests(ctx context.Context, p profile.Profile, final *report.Final, logf func(string, ...any)) {
 	outcome, err := stressng.RunCPU(ctx, stressng.CPU{Timeout: p.CPU.Duration.Duration})
+	if err == nil && p.Inject {
+		// An Injected Run: treat one verification result as a mismatch, so the
+		// rest of the Run sees it exactly as it would a real one.
+		logf("Injected Run: treating one CPU verification result as a mismatch")
+		outcome.Mismatches++
+	}
 	switch {
 	case err != nil:
 		logf("%v\n%s", err, outcome.Output)

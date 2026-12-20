@@ -31,13 +31,16 @@ const (
 )
 
 // Profile is a parsed, validated Profile. Later settings (RAM, workloads,
-// thresholds, safety, inject) are added as further tables.
+// thresholds, safety) are added as further tables.
 type Profile struct {
 	Name      string    `toml:"name"`
 	Version   string    `toml:"version"`
 	EndOfRun  EndOfRun  `toml:"end_of_run"`
 	Heartbeat Heartbeat `toml:"heartbeat"`
 	CPU       CPU       `toml:"cpu"`
+	// Inject makes the Run an Injected Run: the controller treats one
+	// verification result as a mismatch. Test-only.
+	Inject bool `toml:"inject"`
 }
 
 // Heartbeat sets how often a Run sends Heartbeats and how many a Collector may

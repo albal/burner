@@ -40,6 +40,9 @@ type Envelope struct {
 	SentAt        time.Time  `json:"sent_at"`
 	Profile       ProfileRef `json:"profile"`
 	Machine       MachineID  `json:"machine"`
+	// Injected is true in every Report of an Injected Run, whose Profile
+	// deliberately corrupted a verification result, and false in all others.
+	Injected bool `json:"injected"`
 }
 
 // MachineID ties a Run to a physical machine: the SMBIOS system UUID and
@@ -139,7 +142,6 @@ type Final struct {
 	Errors         ErrorCounts `json:"errors"`
 	ElapsedSeconds float64     `json:"elapsed_seconds"`
 	Warnings       []string    `json:"warnings"`
-	Injected       bool        `json:"injected"`
 }
 
 // ErrorCounts are the error counters in a final Report.
