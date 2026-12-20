@@ -1,0 +1,149 @@
+package testpoint
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// cpuProfile serves a Profile with the given extra TOML (e.g. a [thermal]
+// table or cpu.workloads) on top of short Heartbeat settings, returning its
+// URL for profile=.
+func cpuProfile(t *testing.T, cpuDuration time.Duration, cpuExtra, extra string) string {
+	t.Helper()
+	pxe := servePXEProfiles(t, map[string]string{"/cpu.toml": fmt.Sprintf(`
+name = "cpu-test"
+version = "1"
+%s
+[heartbeat]
+interval = "%v"
+missed = %d
+[cpu]
+duration = "%v"
+%s
+`, extra, testHeartbeatInterval, testHeartbeatMissed, cpuDuration, cpuExtra)})
+	return pxe + "/cpu.toml"
+}
+
+// stressors returns the stress-ng stressors an invocation runs: its
+// "--<name> <instances>" options, leaving out the other options.
+func stressors(call string) []string {
+	var names []string
+	fields := strings.Fields(call)
+	for i, f := range fields {
+		name, ok := strings.CutPrefix(f, "--")
+		if !ok || strings.Contains(name, "-") || i+1 >= len(fields) {
+			continue
+		}
+		if _, err := strconv.Atoi(fields[i+1]); err == nil {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func TestProfileSelectsVerifiedCPUWorkloads(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=" + collector.URL + " profile=" + cpuProfile(t, 4*time.Second,
+		`workloads = ["integer", "cache", "fp-simd", "mixed"]`, ""))
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if got := finalReport(t, collector).Verdict; got != "PASS" {
+		t.Errorf("final Verdict %q, want PASS", got)
+	}
+
+	calls := machine.ToolCalls("stress-ng")
+	// One stress-ng run per workload, in Profile order, each with stressors
+	// that verify their results (see stress-ng --verifiable).
+	want := [][]string{
+		{"cpu", "intmath", "bitops"},
+		{"cacheline", "l1cache"},
+		{"fp", "fma", "vecmath", "vecwide", "vecfp", "matrix"},
+		{"cpu", "cacheline", "stream", "vm"},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("stress-ng ran %d times, want once per workload (%d); calls:\n%s", len(calls), len(want), strings.Join(calls, "\n"))
+	}
+	for i, call := range calls {
+		if got := stressors(call); strings.Join(got, " ") != strings.Join(want[i], " ") {
+			t.Errorf("workload %d ran stressors %v, want %v; call: %s", i, got, want[i], call)
+		}
+		if !strings.Contains(" "+call+" ", " --verify ") {
+			t.Errorf("workload %d ran without --verify: %s", i, call)
+		}
+		// The CPU stage's duration is shared between the workloads.
+		if !strings.Contains(call, "--timeout 1s") {
+			t.Errorf("workload %d: want --timeout 1s (4s shared by 4 workloads): %s", i, call)
+		}
+	}
+}
+
+func TestProfileWithoutWorkloadsRunsThemAll(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=" + collector.URL + " profile=quick")
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if calls := machine.ToolCalls("stress-ng"); len(calls) != 4 {
+		t.Errorf("stress-ng ran %d times, want once for each of the 4 workloads; calls:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+}
+
+func TestUnknownWorkloadIsAnInvalidProfile(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=" + collector.URL + " profile=" + cpuProfile(t, time.Minute, `workloads = ["integer", "avx9000"]`, ""))
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := finalReport(t, collector)
+	if final.Verdict != "ABORT" {
+		t.Errorf("final Verdict %q, want ABORT", final.Verdict)
+	}
+	assertAbortReasonMentions(t, final, "avx9000")
+	if calls := machine.ToolCalls("stress-ng"); len(calls) != 0 {
+		t.Errorf("stress-ng ran with an invalid Profile: %v", calls)
+	}
+}
+
+func TestMismatchInAnyWorkloadGivesFAIL(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=" + collector.URL + " profile=" + cpuProfile(t, 2*time.Second, `workloads = ["integer", "fp-simd"]`, ""))
+	// Only the FP/SIMD run finds a mismatch.
+	machine.InstallTool("stress-ng", `case "$*" in *--vecmath*) :;; *) `+StandInStressNGPass()+`;; esac
+`+StandInStressNGMismatch())
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := finalReport(t, collector)
+	if final.Verdict != "FAIL" {
+		t.Errorf("final Verdict %q, want FAIL", final.Verdict)
+	}
+	if got := final.Get(t, "errors.verification_mismatches"); got != 1.0 {
+		t.Errorf("errors.verification_mismatches = %v, want 1", got)
+	}
+}
+
+// finalReport returns the final Report of the Collector's only Run.
+func finalReport(t *testing.T, c *Collector) Report {
+	t.Helper()
+	reports := c.OnlyRun(t)
+	if last := reports[len(reports)-1]; last.Kind == "final" {
+		return last
+	}
+	t.Fatalf("Report kinds %v, want a final Report last", kinds(reports))
+	return Report{}
+}

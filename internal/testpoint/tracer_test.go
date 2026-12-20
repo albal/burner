@@ -44,9 +44,11 @@ func TestCPUVerificationMismatchGivesFAIL(t *testing.T) {
 	if final.Verdict != "FAIL" {
 		t.Errorf("final Verdict %q, want FAIL", final.Verdict)
 	}
+	// The default Profile runs stress-ng once per workload, and the stand-in
+	// reports one mismatch every time.
 	errs, _ := final.Fields["errors"].(map[string]any)
-	if got := errs["verification_mismatches"]; got != 1.0 {
-		t.Errorf("errors.verification_mismatches = %v, want 1", got)
+	if got := errs["verification_mismatches"]; got != 4.0 {
+		t.Errorf("errors.verification_mismatches = %v, want 4 (one per workload)", got)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -59,7 +60,25 @@ func (h Heartbeat) Timeout() time.Duration {
 // CPU sets the CPU verification stage.
 type CPU struct {
 	Duration Duration `toml:"duration"`
+	// Workloads are run one after another, in order, sharing Duration
+	// equally. Default: all of AllWorkloads.
+	Workloads []Workload `toml:"workloads"`
 }
+
+// Workload is a class of CPU verification workload. Every workload uses only
+// stressors that verify their results.
+type Workload string
+
+const (
+	Integer Workload = "integer" // integer/ALU
+	Cache   Workload = "cache"   // cache coherency
+	FPSIMD  Workload = "fp-simd" // floating point and SIMD, SSE through AVX-512 where present
+	Mixed   Workload = "mixed"   // CPU + cache + memory controller at once
+)
+
+// AllWorkloads lists every Workload in the order a Profile that does not
+// choose runs them.
+var AllWorkloads = []Workload{Integer, Cache, FPSIMD, Mixed}
 
 // Duration is a time.Duration written in TOML as a Go duration string ("30s",
 // "10m", "8h").
@@ -100,6 +119,9 @@ func Parse(data []byte) (Profile, error) {
 	if err := p.validate(); err != nil {
 		return Profile{}, fmt.Errorf("invalid Profile %q: %w", p.Name, err)
 	}
+	if p.CPU.Workloads == nil {
+		p.CPU.Workloads = slices.Clone(AllWorkloads)
+	}
 	return p, nil
 }
 
@@ -125,7 +147,23 @@ func (p Profile) validate() error {
 	if p.CPU.Duration.Duration < time.Second {
 		errs = append(errs, errors.New("cpu.duration must be at least 1s"))
 	}
+	if p.CPU.Workloads != nil && len(p.CPU.Workloads) == 0 {
+		errs = append(errs, errors.New("cpu.workloads must not be empty"))
+	}
+	for _, w := range p.CPU.Workloads {
+		if !slices.Contains(AllWorkloads, w) {
+			errs = append(errs, fmt.Errorf("cpu.workloads: unknown workload %q (known: %s)", w, joinWorkloads(AllWorkloads)))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+func joinWorkloads(ws []Workload) string {
+	s := make([]string, len(ws))
+	for i, w := range ws {
+		s[i] = string(w)
+	}
+	return strings.Join(s, ", ")
 }
 
 //go:embed builtin/*.toml

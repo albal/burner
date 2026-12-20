@@ -167,7 +167,7 @@ func runTests(ctx context.Context, p profile.Profile, final *report.Final, heart
 	stopHeartbeats := startHeartbeats(toolCtx, p.Heartbeat.Interval.Duration, func() {
 		heartbeat(report.Progress{Test: "cpu", ElapsedSeconds: time.Since(start).Seconds(), PlannedSeconds: planned.Seconds()})
 	})
-	outcome, err := stressng.RunCPU(toolCtx, stressng.CPU{Timeout: planned})
+	outcome, err := runWorkloads(toolCtx, p.CPU.Workloads, planned)
 	stopHeartbeats()
 	if err == nil && p.Inject {
 		// An Injected Run: treat one verification result as a mismatch, so the
@@ -191,6 +191,31 @@ func runTests(ctx context.Context, p profile.Profile, final *report.Final, heart
 	default:
 		final.Verdict = report.PASS
 	}
+}
+
+// workloadStressors maps each Profile workload to its stress-ng stressors.
+var workloadStressors = map[profile.Workload]stressng.Stressors{
+	profile.Integer: stressng.Integer,
+	profile.Cache:   stressng.Cache,
+	profile.FPSIMD:  stressng.FPSIMD,
+	profile.Mixed:   stressng.Mixed,
+}
+
+// runWorkloads runs the workloads one after another, sharing the duration
+// equally, and adds up their mismatches. It stops at the first workload that
+// cannot complete.
+func runWorkloads(ctx context.Context, workloads []profile.Workload, duration time.Duration) (stressng.Outcome, error) {
+	var total stressng.Outcome
+	share := duration / time.Duration(len(workloads))
+	for _, w := range workloads {
+		o, err := stressng.RunCPU(ctx, stressng.CPU{Stressors: workloadStressors[w], Timeout: share})
+		total.Mismatches += o.Mismatches
+		total.Output += o.Output
+		if err != nil {
+			return total, fmt.Errorf("%s workload: %w", w, err)
+		}
+	}
+	return total, nil
 }
 
 // startHeartbeats calls beat every interval until ctx is done or the returned

@@ -277,6 +277,7 @@ type Machine struct {
 	Root    string
 	Bin     string
 	actions string // log written by the end-of-Run action stand-ins
+	calls   string // directory of per-tool invocation logs written by InstallTool
 	t       *testing.T
 }
 
@@ -289,10 +290,13 @@ func NewMachine(t *testing.T) *Machine {
 		Root:    filepath.Join(base, "root"),
 		Bin:     filepath.Join(base, "bin"),
 		actions: filepath.Join(base, "end-of-run-actions"),
+		calls:   filepath.Join(base, "tool-calls"),
 		t:       t,
 	}
-	if err := os.MkdirAll(m.Bin, 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{m.Bin, m.calls} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	m.SetCmdline("BOOT_IMAGE=/vmlinuz")
 	for _, action := range []string{"poweroff", "reboot", "halt"} {
@@ -337,11 +341,27 @@ func (m *Machine) SetCmdline(cmdline string) {
 
 // InstallTool puts a stand-in tool on the machine's PATH. script is a POSIX
 // shell script body; see the StandIn* helpers for ready-made behaviours.
+// Every invocation's arguments are recorded for ToolCalls.
 func (m *Machine) InstallTool(name, script string) {
 	m.t.Helper()
-	if err := os.WriteFile(filepath.Join(m.Bin, name), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+	record := fmt.Sprintf("echo \"$*\" >> '%s'\n", filepath.Join(m.calls, name))
+	if err := os.WriteFile(filepath.Join(m.Bin, name), []byte("#!/bin/sh\n"+record+script), 0o755); err != nil {
 		m.t.Fatal(err)
 	}
+}
+
+// ToolCalls returns the arguments of every invocation of the stand-in tool
+// name, in order, one space-joined string per invocation.
+func (m *Machine) ToolCalls(name string) []string {
+	m.t.Helper()
+	data, err := os.ReadFile(filepath.Join(m.calls, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
 // Result is how the controller process ended.
