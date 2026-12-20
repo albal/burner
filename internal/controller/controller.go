@@ -78,6 +78,7 @@ func Run(ctx context.Context, cfg Config) int {
 		}
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, dest)
+	screen := newProgressScreen(cfg.Console, runID, ref, start)
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
 	// A Run whose started Report is lost still runs: its Verdict may yet reach
@@ -100,10 +101,15 @@ func Run(ctx context.Context, cfg Config) int {
 		final.Verdict = report.ABORT
 		final.AbortReason = profileErr.Error()
 	} else {
-		heartbeat := func(progress report.Progress) {
+		onProgress := func(progress report.Progress, heartbeat bool) {
+			tel := telemetry.Read(cfg.Root)
+			screen.show(progress, tel)
+			if !heartbeat {
+				return
+			}
 			hb := report.Heartbeat{
 				Envelope:  envelope(report.KindHeartbeat),
-				Telemetry: telemetry.Read(cfg.Root),
+				Telemetry: tel,
 				Progress:  progress,
 			}
 			// One attempt: the next Heartbeat supersedes a lost one.
@@ -111,12 +117,13 @@ func Run(ctx context.Context, cfg Config) int {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
-		runTests(ctx, p, &final, heartbeat, logf)
+		runTests(ctx, p, &final, onProgress, logf)
 	}
 
 	final.Envelope = envelope(report.KindFinal)
 	final.ElapsedSeconds = time.Since(start).Seconds()
 	logf("Verdict %s", final.Verdict)
+	screen.verdict(final.Verdict, final.AbortReason)
 	if err := dest.deliver(ctx, report.KindFinal, final); err != nil {
 		logf("delivering final Report: %v; halting", err)
 		showHalt(cfg.Console, final.Verdict, runID, dest)
@@ -171,21 +178,24 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 	return nil
 }
 
-// runTests runs the Profile's tests and records the Verdict in final. While a
-// test runs, heartbeat is called every Heartbeat interval.
+// runTests runs the Profile's tests and records the Verdict in final. It calls
+// onProgress as each test starts, and with heartbeat true every Heartbeat
+// interval while it runs.
 //
 // A test still running its planned duration plus the missed-Heartbeat timeout
 // is hung: Heartbeats stop, so the Collector times the Run out even if the
 // tool cannot be killed, and the tool is killed.
-func runTests(ctx context.Context, p profile.Profile, final *report.Final, heartbeat func(report.Progress), logf func(string, ...any)) {
+func runTests(ctx context.Context, p profile.Profile, final *report.Final, onProgress func(progress report.Progress, heartbeat bool), logf func(string, ...any)) {
 	planned := p.CPU.Duration.Duration
 	limit := planned + p.Heartbeat.Timeout()
 	toolCtx, cancelTool := context.WithTimeout(ctx, limit)
 	defer cancelTool()
 	start := time.Now()
-	stopHeartbeats := startHeartbeats(toolCtx, p.Heartbeat.Interval.Duration, func() {
-		heartbeat(report.Progress{Test: "cpu", ElapsedSeconds: time.Since(start).Seconds(), PlannedSeconds: planned.Seconds()})
-	})
+	progress := func() report.Progress {
+		return report.Progress{Test: "cpu", ElapsedSeconds: time.Since(start).Seconds(), PlannedSeconds: planned.Seconds()}
+	}
+	onProgress(progress(), false)
+	stopHeartbeats := startHeartbeats(toolCtx, p.Heartbeat.Interval.Duration, func() { onProgress(progress(), true) })
 	outcome, err := stressng.RunCPU(toolCtx, stressng.CPU{Timeout: planned})
 	stopHeartbeats()
 	if err == nil && p.Inject {
