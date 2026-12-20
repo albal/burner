@@ -124,10 +124,16 @@ temperature sensor and the throttle flags each `thermal.poll_interval`:
   names the sensor and its reading. This holds even if a test had already
   found a fault. The critical temperature is the Profile's alone: sensors'
   own `temp*_crit` values are not used.
-* Thermal throttling (the `thermal` or `prochot` throttle flag active) without
-  reaching the critical temperature does not change the Verdict: the `final`
-  Report gets a warning naming the hottest reading. Throttle flags that are
-  `unknown` (e.g. under kernel lockdown) never produce a warning.
+* Thermal throttling without reaching the critical temperature does not
+  change the Verdict: the `final` Report gets a warning naming the hottest
+  reading. Throttling counts if a poll finds the `thermal` or `prochot`
+  throttle flag active, or if the machine's own record of throttling changed
+  since the tests started, which catches throttling between two polls: a
+  thermal or PROCHOT log bit (sticky) newly set in `IA32_THERM_STATUS` or
+  `IA32_PACKAGE_THERM_STATUS` on any CPU, or a rise in the kernel's
+  `thermal_throttle` `core_throttle_count` or `package_throttle_count` (Intel).
+  Under kernel lockdown throttle state is `unknown` and never produces a
+  warning; nor does a machine with no throttle source (e.g. AMD).
 
 ## Laptop safety
 

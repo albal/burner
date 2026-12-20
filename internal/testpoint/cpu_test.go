@@ -236,14 +236,7 @@ func TestThrottlingBelowCriticalTemperatureGivesPASSWithAWarning(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
 	}
-	final := finalReport(t, collector)
-	if final.Verdict != "PASS" {
-		t.Errorf("final Verdict %q, want PASS; abort_reason %v", final.Verdict, final.Get(t, "abort_reason"))
-	}
-	warnings := final.List(t, "warnings")
-	if len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "thermal throttling") {
-		t.Errorf("warnings %v, want one about thermal throttling", warnings)
-	}
+	assertThrottleWarning(t, finalReport(t, collector), true)
 }
 
 func TestOperatorStopEndsTheRunAsABORTAndStillDeliversIt(t *testing.T) {
@@ -291,4 +284,66 @@ func TestStressorThatFailsToRunIsABORTNotFAIL(t *testing.T) {
 		t.Errorf("errors.verification_mismatches = %v, want 0", got)
 	}
 	assertAbortReasonMentions(t, final, "CPU verification")
+}
+
+// assertThrottleWarning checks that the final Report is PASS with exactly
+// one warning, about thermal throttling, or (want false) none.
+func assertThrottleWarning(t *testing.T, final Report, want bool) {
+	t.Helper()
+	if final.Verdict != "PASS" {
+		t.Errorf("final Verdict %q, want PASS; abort_reason %v", final.Verdict, final.Get(t, "abort_reason"))
+	}
+	warnings := final.List(t, "warnings")
+	switch {
+	case !want && len(warnings) != 0:
+		t.Errorf("warnings %v, want none", warnings)
+	case want && (len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "thermal throttling")):
+		t.Errorf("warnings %v, want one about thermal throttling", warnings)
+	case want && strings.Contains(fmt.Sprint(warnings[0]), "CPU stage"):
+		// Throttling is watched during RAM verification too.
+		t.Errorf("warning %q blames the CPU stage", warnings[0])
+	}
+}
+
+func TestThrottlingBetweenPollsIsCaught(t *testing.T) {
+	for name, throttle := range map[string]func(m *Machine){
+		"core thermal log bit": func(m *Machine) { m.SetMSR(0, msrThermStatus, thermStatusThermalLog) },
+		"package PROCHOT log bit": func(m *Machine) {
+			m.SetMSR(0, msrPackageThermStatus, thermStatusPROCHOTLog)
+		},
+		"kernel core throttle count":    func(m *Machine) { m.SetThrottleCounts(0, 3, 0) },
+		"kernel package throttle count": func(m *Machine) { m.SetThrottleCounts(0, 0, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			collector := StartCollector(t)
+			machine := coolMachine(t, collector, cpuProfile(t, time.Minute, "", thermalTable))
+			machine.SetMSR(0, msrPackageThermStatus, 0)
+			machine.SetThrottleCounts(0, 0, 0)
+			machine.InstallTool("stress-ng", StandInStressNGPassAfter(time.Second))
+
+			controller := machine.StartController(runTimeout)
+			collector.WaitForReport(t, "heartbeat", 10*time.Second)
+			// The CPU throttled and recovered between two polls: only the
+			// sticky record of it remains.
+			throttle(machine)
+			if res := controller.Wait(); res.ExitCode != 0 {
+				t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+			}
+			assertThrottleWarning(t, finalReport(t, collector), true)
+		})
+	}
+}
+
+func TestThrottlingRecordedBeforeTheRunDoesNotWarn(t *testing.T) {
+	collector := StartCollector(t)
+	machine := coolMachine(t, collector, cpuProfile(t, time.Minute, "", thermalTable))
+	machine.SetMSR(0, msrThermStatus, thermStatusThermalLog)
+	machine.SetMSR(0, msrPackageThermStatus, thermStatusPROCHOTLog)
+	machine.SetThrottleCounts(0, 7, 2)
+	machine.InstallTool("stress-ng", StandInStressNGPassAfter(300*time.Millisecond))
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	assertThrottleWarning(t, finalReport(t, collector), false)
 }

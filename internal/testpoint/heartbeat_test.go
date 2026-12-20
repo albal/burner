@@ -46,11 +46,15 @@ func intelMachine(t *testing.T, c *Collector, cpuDuration time.Duration) *Machin
 	return m
 }
 
-// IA32_THERM_STATUS and its bits (Intel SDM vol. 4).
+// IA32_THERM_STATUS, IA32_PACKAGE_THERM_STATUS and their bits (Intel SDM
+// vol. 4). The package register has the same layout for these bits.
 const (
 	msrThermStatus        = 0x19c
+	msrPackageThermStatus = 0x1b1
 	thermStatusThermal    = 1 << 0
+	thermStatusThermalLog = 1 << 1 // sticky: set since last cleared
 	thermStatusPROCHOT    = 1 << 2
+	thermStatusPROCHOTLog = 1 << 3 // sticky
 	thermStatusPowerLimit = 1 << 10
 )
 

@@ -1,8 +1,10 @@
 // Package telemetry reads the machine's temperatures (hwmon), CPU frequencies
-// (cpufreq) and throttle flags (IA32_THERM_STATUS via /dev/cpu/N/msr).
+// (cpufreq), throttle flags (IA32_THERM_STATUS via /dev/cpu/N/msr) and its
+// record of past throttling (MSR log bits and the kernel's thermal_throttle
+// counters).
 //
-// Under kernel lockdown the msr driver refuses access, so throttle flags are
-// reported as unknown; hwmon temperatures are unaffected.
+// Under kernel lockdown throttle state is reported as unknown, as the spec
+// and ADR-0003 require; hwmon temperatures are unaffected.
 package telemetry
 
 import (
@@ -97,12 +99,18 @@ func cpus(root sysroot.Root, glob string, pattern *regexp.Regexp) []int {
 	return ns
 }
 
-// IA32_THERM_STATUS (Intel SDM vol. 4) and the current-status bits reported.
+// IA32_THERM_STATUS and IA32_PACKAGE_THERM_STATUS (Intel SDM vol. 4): the
+// current-status bits reported, and the sticky log bits that record thermal
+// throttling or PROCHOT since they were last cleared. The package register
+// has the same layout for these bits.
 const (
-	msrThermStatus     = 0x19c
-	bitThermal         = 1 << 0
-	bitPROCHOT         = 1 << 2
-	bitPowerLimitation = 1 << 10
+	msrThermStatus        = 0x19c
+	msrPackageThermStatus = 0x1b1
+	bitThermal            = 1 << 0
+	bitThermalLog         = 1 << 1
+	bitPROCHOT            = 1 << 2
+	bitPROCHOTLog         = 1 << 3
+	bitPowerLimitation    = 1 << 10
 )
 
 var digits = regexp.MustCompile(`^(\d+)$`)
@@ -112,8 +120,8 @@ func throttle(root sysroot.Root) report.Throttle {
 	unknown := func(reason string) report.Throttle {
 		return report.Throttle{Thermal: report.FlagUnknown, PROCHOT: report.FlagUnknown, PowerLimit: report.FlagUnknown, UnknownReason: reason}
 	}
-	if mode, ok := LockdownMode(root); ok && mode != "none" {
-		return unknown("kernel lockdown (" + mode + ") blocks MSR access")
+	if reason, locked := lockedDown(root); locked {
+		return unknown(reason)
 	}
 	var combined uint64
 	read := 0
@@ -135,6 +143,80 @@ func throttle(root sysroot.Root) report.Throttle {
 		return report.FlagInactive
 	}
 	return report.Throttle{Thermal: flag(bitThermal), PROCHOT: flag(bitPROCHOT), PowerLimit: flag(bitPowerLimitation)}
+}
+
+// lockedDown reports whether kernel lockdown is active, and if so the reason
+// throttle state is unknown.
+func lockedDown(root sysroot.Root) (reason string, locked bool) {
+	if mode, ok := LockdownMode(root); ok && mode != "none" {
+		return "kernel lockdown (" + mode + ") blocks MSR access", true
+	}
+	return "", false
+}
+
+// ThrottleRecord is the machine's own record of thermal throttling, which
+// catches throttling that started and ended between two telemetry reads.
+// Compare a record taken as tests start with later ones (see Since).
+type ThrottleRecord struct {
+	// Known is false under kernel lockdown, where throttle state is unknown
+	// and never guessed, and when the machine has no record at all.
+	Known bool
+	// logged holds "<cpu>/<msr>" for each IA32_THERM_STATUS or
+	// IA32_PACKAGE_THERM_STATUS whose thermal or PROCHOT log bit is set.
+	logged map[string]bool
+	// events sums the kernel's thermal_throttle core_throttle_count and
+	// package_throttle_count over every CPU; -1 if the kernel exposes none.
+	events int
+}
+
+// ReadThrottleRecord reads the sticky log bits of IA32_THERM_STATUS and
+// IA32_PACKAGE_THERM_STATUS on every CPU, and the kernel's thermal throttle
+// event counters (/sys/devices/system/cpu/cpuN/thermal_throttle/, Intel
+// only).
+func ReadThrottleRecord(root sysroot.Root) ThrottleRecord {
+	if _, locked := lockedDown(root); locked {
+		return ThrottleRecord{}
+	}
+	r := ThrottleRecord{logged: map[string]bool{}, events: -1}
+	for _, cpu := range cpus(root, "dev/cpu/*", digits) {
+		for _, reg := range []int64{msrThermStatus, msrPackageThermStatus} {
+			v, err := readMSR(root, cpu, reg)
+			if err != nil {
+				continue
+			}
+			r.Known = true
+			if v&(bitThermalLog|bitPROCHOTLog) != 0 {
+				r.logged[fmt.Sprintf("%d/%#x", cpu, reg)] = true
+			}
+		}
+	}
+	for _, cpu := range cpus(root, "sys/devices/system/cpu/cpu*", cpuDir) {
+		for _, counter := range []string{"core_throttle_count", "package_throttle_count"} {
+			raw, ok := readTrimmed(root, fmt.Sprintf("/sys/devices/system/cpu/cpu%d/thermal_throttle/%s", cpu, counter))
+			n, err := strconv.Atoi(raw)
+			if !ok || err != nil {
+				continue
+			}
+			r.Known = true
+			r.events = max(r.events, 0) + n
+		}
+	}
+	return r
+}
+
+// Since reports whether the record shows thermal throttling since start: a
+// log bit set that was clear in start, or more kernel throttle events. A log
+// bit already set in start (throttling before the tests) does not count.
+func (r ThrottleRecord) Since(start ThrottleRecord) bool {
+	if !r.Known || !start.Known {
+		return false
+	}
+	for key := range r.logged {
+		if !start.logged[key] {
+			return true
+		}
+	}
+	return start.events >= 0 && r.events > start.events
 }
 
 func readMSR(root sysroot.Root, cpu int, reg int64) (uint64, error) {

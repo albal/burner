@@ -3,6 +3,8 @@ package testpoint
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -56,12 +58,27 @@ func (m *Machine) SetLockdown(modes string) {
 }
 
 // SetMSR makes /dev/cpu/<cpu>/msr return value (little-endian, 8 bytes) when
-// read at offset reg, as the msr driver does.
+// read at offset reg, as the msr driver does. Other registers already set on
+// that CPU keep their values.
 func (m *Machine) SetMSR(cpu int, reg int64, value uint64) {
 	m.t.Helper()
-	b := make([]byte, reg+8)
+	path := fmt.Sprintf("/dev/cpu/%d/msr", cpu)
+	b, _ := os.ReadFile(filepath.Join(m.Root, filepath.FromSlash(path)))
+	if int64(len(b)) < reg+8 {
+		b = append(b, make([]byte, reg+8-int64(len(b)))...)
+	}
 	binary.LittleEndian.PutUint64(b[reg:], value)
-	m.WriteFile(fmt.Sprintf("/dev/cpu/%d/msr", cpu), string(b))
+	m.WriteFile(path, string(b))
+}
+
+// SetThrottleCounts writes a CPU's kernel thermal throttle event counters,
+// /sys/devices/system/cpu/cpu<N>/thermal_throttle/core_throttle_count and
+// package_throttle_count, as Linux exposes them on Intel CPUs.
+func (m *Machine) SetThrottleCounts(cpu, core, pkg int) {
+	m.t.Helper()
+	dir := fmt.Sprintf("/sys/devices/system/cpu/cpu%d/thermal_throttle/", cpu)
+	m.WriteFile(dir+"core_throttle_count", fmt.Sprintf("%d\n", core))
+	m.WriteFile(dir+"package_throttle_count", fmt.Sprintf("%d\n", pkg))
 }
 
 // Get returns the value at a dotted path in the Report, e.g.
