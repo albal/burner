@@ -206,6 +206,22 @@ type Final struct {
 	// ECC is the machine's ECC memory error counts; absent if the Run did
 	// not get as far as reading them.
 	ECC *ECC `json:"ecc,omitempty"`
+	// LaptopSafety records the laptop safety rules the Run applied; absent
+	// if the machine was not identified as a laptop.
+	LaptopSafety *LaptopSafety `json:"laptop_safety,omitempty"`
+}
+
+// LaptopSafety records how a Run on a laptop treated heavy (AVX) workloads.
+type LaptopSafety struct {
+	// DetectedBy says what identified the machine as a laptop, e.g.
+	// "chassis type 10", "battery BAT0".
+	DetectedBy []string `json:"detected_by"`
+	// HeavyWorkloads is the Profile's laptop rule: "ramp-up" (stepped
+	// ramp-up), "full" (no ramp-up) or "abort".
+	HeavyWorkloads string `json:"heavy_workloads"`
+	// RampUpInstances are the stressor instance counts of the ramp-up
+	// steps run before full load; absent without a ramp-up.
+	RampUpInstances []int `json:"ramp_up_instances,omitempty"`
 }
 
 // ECC is a Run's ECC memory error counts from EDAC. If the machine does not

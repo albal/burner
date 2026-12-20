@@ -115,3 +115,36 @@ func TestAWirelessMouseBatteryDoesNotMakeADesktopALaptop(t *testing.T) {
 		t.Errorf("fp-simd ran with instances %v, want full load %v", got, want)
 	}
 }
+
+func TestFinalReportRecordsThatLaptopSafetyRulesApplied(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisNotebook, "")
+	machine.AddPowerSupply("BAT0", "Battery", "System")
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := finalReport(t, collector)
+	if got := final.Get(t, "laptop_safety.heavy_workloads"); got != "ramp-up" {
+		t.Errorf("laptop_safety.heavy_workloads = %v, want ramp-up; Report: %s", got, final.File)
+	}
+	var by []string
+	for _, v := range final.List(t, "laptop_safety.detected_by") {
+		by = append(by, v.(string))
+	}
+	if want := []string{"chassis type 10", "battery BAT0"}; !slices.Equal(by, want) {
+		t.Errorf("laptop_safety.detected_by = %v, want %v", by, want)
+	}
+}
+
+func TestDesktopFinalReportHasNoLaptopSafety(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisDesktop, "")
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if got := finalReport(t, collector).Get(t, "laptop_safety"); got != nil {
+		t.Errorf("laptop_safety = %v, want absent on a desktop", got)
+	}
+}

@@ -225,6 +225,7 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 	if by := inventory.DetectLaptop(root); len(by) > 0 {
 		logf("laptop (%s): heavy workloads ramp up in steps", strings.Join(by, ", "))
 		rampUp = rampUpSteps(root)
+		final.LaptopSafety = &report.LaptopSafety{DetectedBy: by, HeavyWorkloads: "ramp-up", RampUpInstances: rampUp}
 	}
 
 	planned := p.CPU.Duration.Duration
