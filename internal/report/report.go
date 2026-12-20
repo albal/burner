@@ -39,6 +39,14 @@ type Envelope struct {
 	RunID         string     `json:"run_id"`
 	SentAt        time.Time  `json:"sent_at"`
 	Profile       ProfileRef `json:"profile"`
+	Machine       MachineID  `json:"machine"`
+}
+
+// MachineID ties a Run to a physical machine: the SMBIOS system UUID and
+// serial. A field the firmware does not provide is absent, never guessed.
+type MachineID struct {
+	SystemUUID string `json:"system_uuid,omitempty"`
+	Serial     string `json:"serial,omitempty"`
 }
 
 // ProfileRef identifies the Profile a Run uses.
@@ -50,6 +58,52 @@ type ProfileRef struct {
 // Started is sent when a Run begins.
 type Started struct {
 	Envelope
+	Inventory Inventory `json:"inventory"`
+}
+
+// Inventory is the machine's hardware inventory. Every field is optional:
+// what the machine does not expose, or exposes only as a firmware
+// placeholder, is absent rather than guessed.
+type Inventory struct {
+	Board *Board `json:"board,omitempty"`
+	BIOS  *BIOS  `json:"bios,omitempty"`
+	CPUs  []CPU  `json:"cpus,omitempty"`  // SMBIOS type 4, one per socket
+	DIMMs []DIMM `json:"dimms,omitempty"` // SMBIOS type 17, one per slot
+}
+
+// Board is the baseboard (SMBIOS type 2).
+type Board struct {
+	Vendor string `json:"vendor,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Serial string `json:"serial,omitempty"`
+}
+
+// BIOS is the system firmware (SMBIOS type 0).
+type BIOS struct {
+	Vendor  string `json:"vendor,omitempty"`
+	Version string `json:"version,omitempty"`
+	Date    string `json:"date,omitempty"`
+}
+
+// CPU is one processor socket (SMBIOS type 4).
+type CPU struct {
+	Socket       string `json:"socket,omitempty"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	Version      string `json:"version,omitempty"`
+	// ID is the SMBIOS Processor ID (CPUID signature and feature flags) as
+	// dmidecode prints it, e.g. "57 06 05 00 FF FB EB BF".
+	ID string `json:"id,omitempty"`
+}
+
+// DIMM is one memory slot (SMBIOS type 17).
+type DIMM struct {
+	Locator      string `json:"locator,omitempty"`
+	BankLocator  string `json:"bank_locator,omitempty"`
+	Populated    *bool  `json:"populated,omitempty"` // absent if the firmware does not say
+	SizeMB       int    `json:"size_mb,omitempty"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	Serial       string `json:"serial,omitempty"`
+	PartNumber   string `json:"part_number,omitempty"`
 }
 
 // Final is sent when a Run reaches its Verdict.

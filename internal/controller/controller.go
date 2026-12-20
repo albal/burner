@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/albal/burner/internal/inventory"
 	"github.com/albal/burner/internal/report"
 	"github.com/albal/burner/internal/stressng"
 	"github.com/albal/burner/internal/sysroot"
@@ -52,6 +53,7 @@ func Run(ctx context.Context, cfg Config) int {
 
 	p := minimalProfile
 	runID := newRunID()
+	machineID := inventory.ReadMachineID(cfg.Root)
 	start := time.Now()
 	envelope := func(kind report.Kind) report.Envelope {
 		return report.Envelope{
@@ -60,11 +62,15 @@ func Run(ctx context.Context, cfg Config) int {
 			RunID:         runID,
 			SentAt:        time.Now().UTC(),
 			Profile:       p.ProfileRef,
+			Machine:       machineID,
 		}
 	}
 	logf("Run %s with Profile %s v%s, reporting to %s", runID, p.Name, p.Version, reportURL)
 
-	if err := sender.send(ctx, report.Started{Envelope: envelope(report.KindStarted)}); err != nil {
+	if err := sender.send(ctx, report.Started{
+		Envelope:  envelope(report.KindStarted),
+		Inventory: inventory.Read(cfg.Root),
+	}); err != nil {
 		logf("delivering started Report: %v", err)
 		return 1
 	}

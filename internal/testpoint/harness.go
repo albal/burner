@@ -126,6 +126,10 @@ type Report struct {
 	Kind          string `json:"kind"`
 	RunID         string `json:"run_id"`
 	Verdict       string `json:"verdict"`
+	Machine       struct {
+		SystemUUID string `json:"system_uuid"`
+		Serial     string `json:"serial"`
+	} `json:"machine"`
 
 	Fields map[string]any `json:"-"` // the whole message
 	File   string         `json:"-"` // where the Collector stored it
