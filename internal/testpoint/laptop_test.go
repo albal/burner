@@ -88,3 +88,30 @@ func TestHeavyWorkloadRunsAtFullLoadOnADesktop(t *testing.T) {
 		t.Errorf("want the whole 4s at full load: %s", calls[0])
 	}
 }
+
+func TestABatteryIdentifiesALaptopWhateverItsChassisType(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisOther, "")
+	machine.AddPowerSupply("AC", "Mains", "")
+	machine.AddPowerSupply("BAT0", "Battery", "")
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if got, want := fpSIMDLoad(t, machine.ToolCalls("stress-ng")), []int{2, 4, 6, 0}; !slices.Equal(got, want) {
+		t.Errorf("fp-simd ran with instances %v, want stepped ramp-up %v", got, want)
+	}
+}
+
+func TestAWirelessMouseBatteryDoesNotMakeADesktopALaptop(t *testing.T) {
+	collector := StartCollector(t)
+	machine := laptopTestMachine(t, collector, chassisDesktop, "")
+	machine.AddPowerSupply("hid-00:1f:20:aa:bb:cc-battery", "Battery", "Device")
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	if got, want := fpSIMDLoad(t, machine.ToolCalls("stress-ng")), []int{0}; !slices.Equal(got, want) {
+		t.Errorf("fp-simd ran with instances %v, want full load %v", got, want)
+	}
+}
