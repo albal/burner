@@ -26,14 +26,38 @@ func (c criticalTemperature) Error() string {
 	return fmt.Sprintf("critical temperature: %s reached %.1f °C (Profile critical temperature %.1f °C)", name, c.sensor.Celsius, c.critical)
 }
 
-// watchThermal checks the machine's temperatures now and every poll interval
-// until the returned stop function is called. When a sensor reaches the
-// critical temperature it calls onCritical once and stops checking.
-func watchThermal(ctx context.Context, root sysroot.Root, t profile.Thermal, onCritical func(criticalTemperature)) (stop func()) {
+// thermalSummary is what watchThermal saw while tests ran.
+type thermalSummary struct {
+	// throttled is true if any check found the CPU thermally throttling
+	// (the thermal or PROCHOT throttle flag active).
+	throttled  bool
+	maxCelsius float64 // hottest reading of any sensor; 0 if none
+}
+
+// warning describes thermal throttling for the final Report, or is "" if
+// there was none.
+func (s thermalSummary) warning(t profile.Thermal) string {
+	if !s.throttled {
+		return ""
+	}
+	return fmt.Sprintf("thermal throttling during the CPU stage (hottest sensor %.1f °C, below the critical temperature %.1f °C)", s.maxCelsius, t.CriticalCelsius)
+}
+
+// watchThermal checks the machine's temperatures and throttle flags now and
+// every poll interval until the returned stop function is called, which
+// returns what it saw. When a sensor reaches the critical temperature it
+// calls onCritical once and stops checking.
+func watchThermal(ctx context.Context, root sysroot.Root, t profile.Thermal, onCritical func(criticalTemperature)) (stop func() thermalSummary) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	var summary thermalSummary
 	check := func() bool {
-		for _, s := range telemetry.Read(root).Temperatures {
+		tel := telemetry.Read(root)
+		if tel.Throttle.Thermal == report.FlagActive || tel.Throttle.PROCHOT == report.FlagActive {
+			summary.throttled = true
+		}
+		for _, s := range tel.Temperatures {
+			summary.maxCelsius = max(summary.maxCelsius, s.Celsius)
 			if s.Celsius >= t.CriticalCelsius {
 				onCritical(criticalTemperature{sensor: s, critical: t.CriticalCelsius})
 				return false
@@ -59,5 +83,5 @@ func watchThermal(ctx context.Context, root sysroot.Root, t profile.Thermal, onC
 			}
 		}
 	}()
-	return func() { cancel(); <-done }
+	return func() thermalSummary { cancel(); <-done; return summary }
 }

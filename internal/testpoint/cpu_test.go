@@ -215,3 +215,32 @@ func TestStayingBelowCriticalTemperatureCanPASS(t *testing.T) {
 		t.Errorf("warnings %v, want none", w)
 	}
 }
+
+func TestThrottlingBelowCriticalTemperatureGivesPASSWithAWarning(t *testing.T) {
+	collector := StartCollector(t)
+	machine := coolMachine(t, collector, cpuProfile(t, time.Minute, "", thermalTable))
+	machine.InstallTool("stress-ng", StandInStressNGPassAfter(1500*time.Millisecond))
+
+	controller := machine.StartController(runTimeout)
+	collector.WaitForReport(t, "heartbeat", 10*time.Second)
+	// Mid-Run the package warms up and the CPU throttles, then recovers,
+	// all below the critical temperature.
+	machine.AddHwmonTemp("hwmon1", "coretemp", "temp1", "Package id 0", 87000)
+	machine.SetMSR(0, msrThermStatus, thermStatusThermal|thermStatusPROCHOT)
+	time.Sleep(300 * time.Millisecond)
+	machine.AddHwmonTemp("hwmon1", "coretemp", "temp1", "Package id 0", 70000)
+	machine.SetMSR(0, msrThermStatus, 0)
+	res := controller.Wait()
+
+	if res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := finalReport(t, collector)
+	if final.Verdict != "PASS" {
+		t.Errorf("final Verdict %q, want PASS; abort_reason %v", final.Verdict, final.Get(t, "abort_reason"))
+	}
+	warnings := final.List(t, "warnings")
+	if len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "thermal throttling") {
+		t.Errorf("warnings %v, want one about thermal throttling", warnings)
+	}
+}

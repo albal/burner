@@ -175,7 +175,7 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		cancelTool()
 	})
 	outcome, err := runWorkloads(toolCtx, p.CPU.Workloads, planned)
-	stopThermal()
+	thermal := stopThermal()
 	stopHeartbeats()
 	if critical != nil {
 		logf("%v; stopped the CPU stage\n%s", critical, outcome.Output)
@@ -204,6 +204,10 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		final.Errors.VerificationMismatches = outcome.Mismatches
 	default:
 		final.Verdict = report.PASS
+	}
+	if w := thermal.warning(p.Thermal); w != "" && final.Verdict != report.ABORT {
+		logf("%s", w)
+		final.Warnings = append(final.Warnings, w)
 	}
 }
 
