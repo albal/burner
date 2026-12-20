@@ -422,6 +422,15 @@ func (c *Controller) Kill() {
 	<-c.done
 }
 
+// Signal sends sig to the controller process only (not its tools), as an
+// operator or init would, e.g. syscall.SIGTERM for an operator stop.
+func (c *Controller) Signal(sig syscall.Signal) {
+	c.m.t.Helper()
+	if err := syscall.Kill(c.cmd.Process.Pid, sig); err != nil {
+		c.m.t.Fatalf("signalling controller: %v", err)
+	}
+}
+
 // Wait waits for the controller to exit and returns how it ended.
 func (c *Controller) Wait() Result {
 	c.m.t.Helper()

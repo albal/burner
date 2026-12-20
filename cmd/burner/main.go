@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -22,12 +23,28 @@ func main() {
 	retry := controller.DefaultRetry
 	retry.Window, retry.InitialBackoff = *retryWindow, *retryBackoff
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ctx := operatorStop()
 	os.Exit(controller.Run(ctx, controller.Config{
 		Root:    sysroot.Root(*root),
 		Log:     os.Stderr,
 		Console: os.Stdout,
 		Retry:   retry,
 	}))
+}
+
+// operatorStop returns a context cancelled by the first SIGTERM or SIGINT: an
+// operator stop. The controller then ends the Run as ABORT and still delivers
+// its final Report and takes the end-of-Run action. A second signal kills the
+// controller at once.
+func operatorStop() context.Context {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		sig := <-sigs
+		signal.Stop(sigs) // the next signal has its default effect
+		name := map[os.Signal]string{syscall.SIGTERM: "SIGTERM", syscall.SIGINT: "SIGINT"}[sig]
+		cancel(fmt.Errorf("%w: received %s", controller.ErrOperatorStop, name))
+	}()
+	return ctx
 }

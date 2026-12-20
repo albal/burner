@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -36,9 +37,17 @@ const (
 	ExitUndelivered = 2 // the final Report could not be delivered; the Verdict is on the halt screen
 )
 
+// ErrOperatorStop is the cancellation cause of an operator stop (see Run).
+var ErrOperatorStop = errors.New("operator stop")
+
 // Run performs one Run and returns the process exit code (see ExitDelivered
 // and friends). The end-of-Run action is taken only once the final Report is
 // delivered; otherwise the halt screen is shown instead.
+//
+// Cancelling ctx is an operator stop: the running test is killed and the Run
+// ends with an ABORT Verdict whose abort_reason is ctx's cancellation cause.
+// The final Report is still delivered (with the usual retries) and the
+// end-of-Run action still taken.
 func Run(ctx context.Context, cfg Config) int {
 	logf := func(format string, args ...any) { fmt.Fprintf(cfg.Log, "burner: "+format+"\n", args...) }
 
@@ -128,6 +137,11 @@ func Run(ctx context.Context, cfg Config) int {
 
 	final.Envelope = envelope(report.KindFinal)
 	final.ElapsedSeconds = time.Since(start).Seconds()
+	if ctx.Err() != nil && final.Verdict != report.ABORT {
+		final.Verdict, final.AbortReason = report.ABORT, operatorStopReason(ctx)
+	}
+	// An operator stop ends the Run, not its delivery or end-of-Run action.
+	ctx = context.WithoutCancel(ctx)
 	logf("Verdict %s", final.Verdict)
 	if err := sender.deliver(ctx, report.KindFinal, final); err != nil {
 		logf("delivering final Report: %v; halting", err)
@@ -190,7 +204,12 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		outcome.Mismatches++
 	}
 	switch {
-	case err != nil && ctx.Err() == nil && toolCtx.Err() != nil:
+	case ctx.Err() != nil:
+		logf("%s; stopped the CPU stage\n%s", operatorStopReason(ctx), outcome.Output)
+		final.Verdict = report.ABORT
+		final.AbortReason = operatorStopReason(ctx)
+		return
+	case err != nil && toolCtx.Err() != nil:
 		logf("stress-ng hung: still running %v after starting (planned %v); killed\n%s", limit, planned, outcome.Output)
 		final.Verdict = report.ABORT
 		final.AbortReason = fmt.Sprintf("CPU verification hung: stress-ng still running %v after starting (planned %v)", limit, planned)
@@ -209,6 +228,15 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 		logf("%s", w)
 		final.Warnings = append(final.Warnings, w)
 	}
+}
+
+// operatorStopReason is the abort_reason of a Run stopped by cancelling ctx.
+func operatorStopReason(ctx context.Context) string {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ErrOperatorStop) {
+		return cause.Error()
+	}
+	return fmt.Sprintf("%v: %v", ErrOperatorStop, cause)
 }
 
 // workloadStressors maps each Profile workload to its stress-ng stressors.

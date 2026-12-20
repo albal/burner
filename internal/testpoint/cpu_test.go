@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -242,5 +243,33 @@ func TestThrottlingBelowCriticalTemperatureGivesPASSWithAWarning(t *testing.T) {
 	warnings := final.List(t, "warnings")
 	if len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "thermal throttling") {
 		t.Errorf("warnings %v, want one about thermal throttling", warnings)
+	}
+}
+
+func TestOperatorStopEndsTheRunAsABORTAndStillDeliversIt(t *testing.T) {
+	for name, sig := range map[string]syscall.Signal{"SIGTERM": syscall.SIGTERM, "SIGINT": syscall.SIGINT} {
+		t.Run(name, func(t *testing.T) {
+			collector := StartCollector(t)
+			machine := coolMachine(t, collector, cpuProfile(t, time.Minute, "", thermalTable))
+			machine.InstallTool("stress-ng", StandInStressNGHang())
+
+			controller := machine.StartController(runTimeout)
+			collector.WaitForReport(t, "heartbeat", 10*time.Second)
+			controller.Signal(sig)
+			res := controller.Wait()
+
+			if res.ExitCode != 0 {
+				t.Fatalf("controller exit code %d, want 0 (final Report delivered); output:\n%s", res.ExitCode, res.Output)
+			}
+			final := finalReport(t, collector)
+			if final.Verdict != "ABORT" {
+				t.Errorf("final Verdict %q, want ABORT", final.Verdict)
+			}
+			assertAbortReasonMentions(t, final, "operator stop")
+			assertAbortReasonMentions(t, final, name)
+			if got := machine.EndOfRunActions(); len(got) != 1 || got[0] != "poweroff" {
+				t.Errorf("end-of-Run actions %v, want [poweroff]", got)
+			}
+		})
 	}
 }
