@@ -113,7 +113,8 @@ func Run(ctx context.Context, opts Options) int {
 		final.Verdict = report.ABORT
 		final.AbortReason = profileErr.Error()
 	} else {
-		onProgress := func(progress report.Progress, heartbeat bool) {
+		run := &runState{root: opts.Root, profile: p, final: &final, logf: logf, screen: screen}
+		run.onProgress = func(progress report.Progress, heartbeat bool) {
 			tel := telemetry.Read(opts.Root)
 			screen.show(progress, tel)
 			if !heartbeat {
@@ -130,8 +131,8 @@ func Run(ctx context.Context, opts Options) int {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
-		if rampUp, ok := laptopSafety(opts.Root, p, attended(p, dest), &final, screen, logf); ok {
-			runTests(ctx, opts.Root, p, rampUp, &final, onProgress, logf)
+		if rampUp, ok := run.laptopSafety(attended(p, dest)); ok {
+			run.runTests(ctx, rampUp)
 		}
 	}
 
@@ -211,28 +212,38 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 	return nil
 }
 
-// runTests runs the Profile's tests and records the Verdict in final: ABORT
-// if the Run was stopped (operator stop, critical temperature, a hung tool),
-// else FAIL if any test found a fault, else ABORT if any test could not
-// complete, else PASS. Heavy workloads ramp up through the rampUp instance
-// counts (see runWorkloads). It calls onProgress as each test starts, and with
-// heartbeat true every Heartbeat interval while it runs. A test that hangs
+// runState is what the steps of one Run share once its Profile is loaded.
+type runState struct {
+	root    sysroot.Root
+	profile profile.Profile
+	final   *report.Final // the final Report, filled in as the Run goes
+	logf    func(format string, args ...any)
+	screen  *progressScreen
+	// onProgress is called as each test starts, and with heartbeat true
+	// every Heartbeat interval while it runs.
+	onProgress func(progress report.Progress, heartbeat bool)
+}
+
+// runTests runs the Profile's tests and records their findings and the
+// Verdict (see decideVerdict) in the final Report. Heavy workloads ramp up
+// through the rampUp instance counts (see runWorkloads). A test that hangs
 // ends the Run as ABORT (see testRunner).
 //
 // While tests run, the machine's temperatures and throttle flags are checked
 // every thermal poll interval (see watchThermal): a sensor at the critical
 // temperature stops the Run; thermal throttling below it adds a warning.
-func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, rampUp []int, final *report.Final, onProgress func(progress report.Progress, heartbeat bool), logf func(string, ...any)) {
-	eccWatch := startECCWatch(root, logf)
+func (r *runState) runTests(ctx context.Context, rampUp []int) {
+	p, final, logf := r.profile, r.final, r.logf
+	eccWatch := startECCWatch(r.root, logf)
 	// Cancelled, with the reason as its cause, when the Run must stop: an
 	// operator stop (ctx) or a critical temperature.
 	testsCtx, stopTests := context.WithCancelCause(ctx)
 	defer stopTests(nil)
-	stopThermal := watchThermal(testsCtx, root, p.Thermal, func(c criticalTemperature) {
+	stopThermal := watchThermal(testsCtx, r.root, p.Thermal, func(c criticalTemperature) {
 		logf("%v; stopping the Run", c)
 		stopTests(c)
 	})
-	tests := &testRunner{ctx: testsCtx, onProgress: onProgress, interval: p.Heartbeat.Interval.Duration, timeout: p.Heartbeat.Timeout(), logf: logf}
+	tests := &testRunner{ctx: testsCtx, onProgress: r.onProgress, interval: p.Heartbeat.Interval.Duration, timeout: p.Heartbeat.Timeout(), logf: logf}
 	abort := func(reason string) {
 		if final.AbortReason == "" {
 			final.AbortReason = reason
@@ -251,13 +262,10 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, rampUp 
 		logf("Injected Run: treating one CPU verification result as a mismatch")
 		outcome.Mismatches++
 	}
-	if outcome.Mismatches > 0 {
-		logf("stress-ng reported %d verification mismatch(es)\n%s", outcome.Mismatches, outcome.Output)
-		final.Errors.VerificationMismatches += outcome.Mismatches
-	}
+	r.recordFindings("stress-ng", outcome.Mismatches, nil, outcome.Output)
 	switch {
 	case testsCtx.Err() != nil:
-		// Stopped; the reason is recorded below.
+		// Stopped; the reason is recorded by decideVerdict.
 	case tests.hung != nil:
 		abort("CPU verification " + tests.hung.Error())
 	case err != nil:
@@ -266,7 +274,7 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, rampUp 
 	}
 
 	if p.RAM != nil && tests.hung == nil && testsCtx.Err() == nil {
-		if err := verifyRAM(tests, root, *p.RAM, final); err != nil {
+		if err := r.verifyRAM(tests, *p.RAM); err != nil {
 			logf("%v", err)
 			switch {
 			case testsCtx.Err() != nil:
@@ -280,12 +288,43 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, rampUp 
 
 	thermal := stopThermal()
 	eccFailed := eccWatch.finish(p.ECC, final)
+	stopped := ""
+	if testsCtx.Err() != nil {
+		stopped = stopReason(testsCtx)
+	}
+	decideVerdict(final, stopped, tests.hung != nil, eccFailed)
+	if w := thermal.warning(p.Thermal); w != "" && final.Verdict != report.ABORT {
+		logf("%s", w)
+		final.Warnings = append(final.Warnings, w)
+	}
+}
 
+// recordFindings adds what a verification tool found to the final Report:
+// its mismatches and, if no failing address is recorded yet, where it first
+// found a fault (nil if it did not say).
+func (r *runState) recordFindings(tool string, mismatches int, first *report.FailingAddress, output string) {
+	if mismatches == 0 {
+		return
+	}
+	r.logf("%s reported %d verification mismatch(es)\n%s", tool, mismatches, output)
+	r.final.Errors.VerificationMismatches += mismatches
+	if r.final.FirstFailingAddress == nil {
+		r.final.FirstFailingAddress = first
+	}
+}
+
+// decideVerdict records the Verdict of a Run whose tests have ended, given
+// what they found in final: ABORT if they were stopped (stopped is the
+// reason: an operator stop or a critical temperature) or a tool hung, else
+// FAIL if any test found a fault (verification mismatches, or eccFailed),
+// else ABORT if any test could not complete (final.AbortReason says why),
+// else PASS.
+func decideVerdict(final *report.Final, stopped string, hung, eccFailed bool) {
 	switch {
-	case testsCtx.Err() != nil:
+	case stopped != "":
 		final.Verdict = report.ABORT
-		final.AbortReason = stopReason(testsCtx)
-	case tests.hung != nil:
+		final.AbortReason = stopped
+	case hung:
 		// The Collector has already timed the Run out: it stays ABORT.
 		final.Verdict = report.ABORT
 	case final.Errors.VerificationMismatches > 0, eccFailed:
@@ -295,10 +334,6 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, rampUp 
 		final.Verdict = report.ABORT
 	default:
 		final.Verdict = report.PASS
-	}
-	if w := thermal.warning(p.Thermal); w != "" && final.Verdict != report.ABORT {
-		logf("%s", w)
-		final.Warnings = append(final.Warnings, w)
 	}
 }
 

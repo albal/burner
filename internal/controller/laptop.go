@@ -22,7 +22,8 @@ var heavyWorkloads = map[profile.Workload]bool{profile.FPSIMD: true}
 var rampUpPercents = []int{25, 50, 75}
 
 // laptopSafety applies the laptop safety rules (PRD §4.5) before the tests
-// run. On a machine identified as a laptop it records them in final and,
+// run. On a machine identified as a laptop it records them in the final
+// Report and,
 // for a Profile with heavy workloads:
 //
 //   - ramp-up (the default): returns the instance counts the heavy workloads
@@ -32,8 +33,9 @@ var rampUpPercents = []int{25, 50, 75}
 //
 // When someone is at the machine (attended: a technician Profile, or a Run
 // with no report_url=) it also shows a warning on screen before any test.
-func laptopSafety(root sysroot.Root, p profile.Profile, attended bool, final *report.Final, screen *progressScreen, logf func(string, ...any)) (rampUp []int, ok bool) {
-	by := inventory.DetectLaptop(root)
+func (r *runState) laptopSafety(attended bool) (rampUp []int, ok bool) {
+	p, final, logf := r.profile, r.final, r.logf
+	by := inventory.DetectLaptop(r.root)
 	if len(by) == 0 {
 		return nil, true
 	}
@@ -52,7 +54,7 @@ func laptopSafety(root sysroot.Root, p profile.Profile, attended bool, final *re
 		logf("%s", final.AbortReason)
 		return nil, false
 	case profile.RampUp:
-		rampUp = rampUpSteps(root)
+		rampUp = rampUpSteps(r.root)
 		final.LaptopSafety.RampUpInstances = rampUp
 	}
 	if attended {
@@ -60,7 +62,7 @@ func laptopSafety(root sysroot.Root, p profile.Profile, attended bool, final *re
 		if rampUp != nil {
 			how = "ramp up in steps"
 		}
-		screen.warning(machine+": heavy (AVX) workloads will "+how+".",
+		r.screen.warning(machine+": heavy (AVX) workloads will "+how+".",
 			"Keep it on AC power, on a hard surface, with its vents clear.")
 	}
 	return rampUp, true
