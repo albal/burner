@@ -52,6 +52,25 @@ exit 1
 `
 }
 
+// StandInStressNGStressorFailed imitates a stress-ng run where a stressor
+// failed to run (here, out of memory) without reporting a verification
+// failure: "error:" lines but no "fail:" line, and exit status 2.
+func StandInStressNGStressorFailed() string {
+	return recordCall + `cat <<'EOF'
+stress-ng: info:  [4242] setting to a 1 min, 0 secs run per stressor
+stress-ng: info:  [4242] dispatching hogs: 4 matrix
+stress-ng: error: [4243] matrix: mmap failed, errno=12 (Out of memory)
+stress-ng: error: [4242] matrix: [4243] terminated with an error, exit status=2 (stressor failed)
+stress-ng: info:  [4242] skipped: 0
+stress-ng: info:  [4242] passed: 3: matrix (3)
+stress-ng: info:  [4242] failed: 1: matrix (1)
+stress-ng: info:  [4242] metrics untrustworthy: 0
+stress-ng: info:  [4242] unsuccessful run completed in 1 min, 0.01 secs
+EOF
+exit 2
+`
+}
+
 // StandInEndOfRunAction imitates poweroff, reboot or halt: instead of acting
 // on the machine it appends its own name and arguments, one line per call, to
 // $BURNER_TESTPOINT_ACTIONS, which Machine.EndOfRunActions reads. Every new

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ import (
 // stress-ng exit statuses (see stress-ng(1), EXIT STATUS).
 const (
 	exitSuccess        = 0
-	exitStressorFailed = 2 // one or more stressors failed, incl. --verify mismatches
+	exitStressorFailed = 2 // one or more stressors failed: --verify mismatches, or a stressor that could not run
 )
 
 // Stressors are the stress-ng options that select a workload's stressors.
@@ -74,8 +75,10 @@ type Outcome struct {
 }
 
 // RunCPU runs the stressors, with --verify, for the timeout. It returns
-// an error when stress-ng could not run or ended without a usable answer;
-// a run that detected mismatches is an Outcome, not an error.
+// an error when stress-ng could not run or ended without a usable answer,
+// including exit status 2 with no verification failure reported (a stressor
+// that failed to run); a run that detected mismatches is an Outcome, not an
+// error.
 func RunCPU(ctx context.Context, c CPU) (Outcome, error) {
 	args := append(slices.Clone(c.Stressors),
 		"--verify",
@@ -99,19 +102,28 @@ func RunCPU(ctx context.Context, c CPU) (Outcome, error) {
 	case err == nil:
 		return o, nil
 	case errors.As(err, &exit) && exit.ExitCode() == exitStressorFailed:
-		o.Mismatches = max(countFailLines(o.Output), 1)
+		// Exit 2 covers verification failures and stressors that failed to
+		// run; only the former report "fail:" lines.
+		if o.Mismatches = countFailLines(o.Output); o.Mismatches == 0 {
+			return o, fmt.Errorf("stress-ng: a stressor failed without reporting a verification failure (%w)", err)
+		}
 		return o, nil
 	default:
 		return o, fmt.Errorf("stress-ng: %w", err)
 	}
 }
 
-// countFailLines counts stress-ng's "fail:" log lines, one per failure a
-// stressor reported.
+// failLine matches a stress-ng "fail:" log line (pr_fail), the type of line a
+// stressor reports a verification failure with, optionally timestamped:
+// "stress-ng: fail:  [4215] cpu: ..." or "stress-ng: 12:34:56.78 fail:  [4215] ...".
+var failLine = regexp.MustCompile(`^stress-ng: (?:\S+ )?fail: +\[`)
+
+// countFailLines counts stress-ng's "fail:" log lines, one per verification
+// failure a stressor reported.
 func countFailLines(output string) int {
 	n := 0
 	for line := range strings.Lines(output) {
-		if strings.Contains(line, " fail: ") {
+		if failLine.MatchString(line) {
 			n++
 		}
 	}

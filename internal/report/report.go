@@ -139,8 +139,8 @@ type Heartbeat struct {
 	// Heartbeat repeats the started Report's settings, so a Collector that
 	// never received started can still time the Run out.
 	Heartbeat HeartbeatSettings `json:"heartbeat"`
-	Telemetry Telemetry `json:"telemetry"`
-	Progress  Progress  `json:"progress"`
+	Telemetry Telemetry         `json:"telemetry"`
+	Progress  Progress          `json:"progress"`
 }
 
 // Telemetry is a snapshot of the machine's thermal and clock state.

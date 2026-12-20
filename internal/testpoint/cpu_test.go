@@ -273,3 +273,22 @@ func TestOperatorStopEndsTheRunAsABORTAndStillDeliversIt(t *testing.T) {
 		})
 	}
 }
+
+func TestStressorThatFailsToRunIsABORTNotFAIL(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=" + collector.URL + " profile=quick")
+	machine.InstallTool("stress-ng", StandInStressNGStressorFailed())
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	final := finalReport(t, collector)
+	if final.Verdict != "ABORT" {
+		t.Errorf("final Verdict %q, want ABORT: no verification failure was reported", final.Verdict)
+	}
+	if got := final.Get(t, "errors.verification_mismatches"); got != 0.0 {
+		t.Errorf("errors.verification_mismatches = %v, want 0", got)
+	}
+	assertAbortReasonMentions(t, final, "CPU verification")
+}

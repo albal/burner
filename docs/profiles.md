@@ -110,7 +110,9 @@ Requires stress-ng 0.17 or later.
 stress-ng builds the FP/SIMD stressors for several instruction sets and runs
 the widest the CPU has (SSE, AVX, AVX2 or AVX-512), so one Profile suits every
 machine. Mismatches from every workload add up in
-`errors.verification_mismatches`.
+`errors.verification_mismatches`; each is a stress-ng `fail:` line. A stressor
+that fails to run (stress-ng exit status 2 with no `fail:` line), or any other
+stress-ng error, means CPU verification did not complete: `ABORT`.
 
 ## Thermal rules
 
