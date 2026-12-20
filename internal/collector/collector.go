@@ -6,7 +6,8 @@
 // file holds the message exactly as the controller sent it.
 //
 // The Collector also gives a Run an ABORT Verdict when it misses Heartbeats:
-// if the Run's missed-Heartbeat timeout (from its started Report) passes with
+// if the Run's missed-Heartbeat timeout (heartbeat.missed times
+// heartbeat.interval_seconds, from its started Report) passes with
 // no Report from it and no final Report has arrived, the Collector writes a
 // timeout record, <seq>-timeout.json, with verdict ABORT. Reports that arrive
 // later are still stored, but the Run's Verdict stays ABORT. Watches are held
@@ -30,8 +31,8 @@ import (
 // maxReportBytes bounds a single Report message.
 const maxReportBytes = 4 << 20
 
-// defaultTimeout applies to a Run whose started Report gives no
-// missed-Heartbeat timeout: 3 missed Heartbeats at the default 30 s interval.
+// defaultTimeout applies to a Run whose started Report gives no usable
+// Heartbeat settings: 3 missed Heartbeats at the default 30 s interval.
 const defaultTimeout = 90 * time.Second
 
 // runIDPattern restricts Run IDs to names that are safe as a directory.
@@ -62,6 +63,7 @@ type Collector struct {
 type watch struct {
 	timeout  time.Duration
 	profile  report.ProfileRef
+	machine  report.MachineID
 	last     time.Time
 	timer    *time.Timer
 	finished bool // final Report received or timed out
@@ -110,8 +112,8 @@ func (c *Collector) postReport(w http.ResponseWriter, r *http.Request) {
 	timeout := time.Duration(0)
 	if env.Kind == report.KindStarted {
 		timeout = defaultTimeout
-		if msg.Heartbeat != nil && msg.Heartbeat.TimeoutSeconds > 0 {
-			timeout = time.Duration(msg.Heartbeat.TimeoutSeconds * float64(time.Second))
+		if hb := msg.Heartbeat; hb != nil && hb.IntervalSeconds > 0 && hb.Missed > 0 {
+			timeout = time.Duration(float64(hb.Missed) * hb.IntervalSeconds * float64(time.Second))
 		}
 	}
 	c.observe(env, timeout)
@@ -136,7 +138,7 @@ func (c *Collector) observe(env report.Envelope, timeout time.Duration) {
 		return
 	}
 	if timeout != 0 {
-		wt.timeout, wt.profile = timeout, env.Profile
+		wt.timeout, wt.profile, wt.machine = timeout, env.Profile, env.Machine
 	}
 	wt.last = time.Now()
 	if wt.timer != nil {
@@ -165,6 +167,7 @@ func (c *Collector) expire(runID string, wt *watch) {
 			RunID:         runID,
 			SentAt:        time.Now().UTC(),
 			Profile:       wt.profile,
+			Machine:       wt.machine,
 		},
 		Verdict:        report.ABORT,
 		Reason:         fmt.Sprintf("no Report for %v (missed-Heartbeat timeout) and no final Report", wt.timeout),

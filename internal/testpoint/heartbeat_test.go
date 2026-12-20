@@ -1,22 +1,40 @@
 package testpoint
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
 
-// Short Heartbeat settings so tests don't wait the real 30 s / 90 s.
+// A Profile with short Heartbeat settings, so tests don't wait the real
+// 30 s interval and 3 missed Heartbeats.
 const (
 	testHeartbeatInterval = 200 * time.Millisecond
-	testHeartbeatTimeout  = 1 * time.Second
+	testHeartbeatMissed   = 5
+	testHeartbeatTimeout  = testHeartbeatMissed * testHeartbeatInterval
 )
 
+// fastHeartbeatProfile serves a Profile with short Heartbeat settings and
+// the given CPU duration, returning its URL for profile=.
+func fastHeartbeatProfile(t *testing.T, cpuDuration time.Duration) string {
+	pxe := servePXEProfiles(t, map[string]string{"/fast.toml": fmt.Sprintf(`
+name = "fast-heartbeat"
+version = "1"
+[heartbeat]
+interval = "%v"
+missed = %d
+[cpu]
+duration = "%v"
+`, testHeartbeatInterval, testHeartbeatMissed, cpuDuration)})
+	return pxe + "/fast.toml"
+}
+
 // intelMachine is a fake machine with a coretemp hwmon chip, an ACPI thermal
-// zone, two CPUs with cpufreq and readable MSRs, and no kernel lockdown.
-func intelMachine(t *testing.T, c *Collector) *Machine {
+// zone, two CPUs with cpufreq and readable MSRs, and no kernel lockdown. It
+// boots the fast-Heartbeat Profile with the given CPU duration.
+func intelMachine(t *testing.T, c *Collector, cpuDuration time.Duration) *Machine {
 	m := NewMachine(t)
-	m.SetCmdline("BOOT_IMAGE=/vmlinuz report_url=" + c.URL)
-	m.SetHeartbeat(testHeartbeatInterval, testHeartbeatTimeout)
+	m.SetCmdline("BOOT_IMAGE=/vmlinuz report_url=" + c.URL + " profile=" + fastHeartbeatProfile(t, cpuDuration))
 	m.AddHwmonTemp("hwmon0", "acpitz", "temp1", "", 27800)
 	m.AddHwmonTemp("hwmon1", "coretemp", "temp1", "Package id 0", 45000)
 	m.AddHwmonTemp("hwmon1", "coretemp", "temp2", "Core 0", 43000)
@@ -38,7 +56,7 @@ const (
 
 func TestHeartbeatsCarryTelemetryAndProgress(t *testing.T) {
 	collector := StartCollector(t)
-	machine := intelMachine(t, collector)
+	machine := intelMachine(t, collector, time.Minute)
 	machine.InstallTool("stress-ng", StandInStressNGPassAfter(time.Second))
 
 	res := machine.RunController(runTimeout)
@@ -119,7 +137,7 @@ func kinds(reports []Report) []string {
 
 func TestThrottleFlagsAreUnknownUnderLockdownButTemperaturesRemain(t *testing.T) {
 	collector := StartCollector(t)
-	machine := intelMachine(t, collector)
+	machine := intelMachine(t, collector, time.Minute)
 	machine.SetLockdown("none [integrity] confidentiality")
 	// The fake msr device would answer, as a real one would not under
 	// lockdown: the flags must still not be guessed from it.
@@ -143,7 +161,7 @@ func TestThrottleFlagsAreUnknownUnderLockdownButTemperaturesRemain(t *testing.T)
 
 func TestActiveThrottleFlagsAreReported(t *testing.T) {
 	collector := StartCollector(t)
-	machine := intelMachine(t, collector)
+	machine := intelMachine(t, collector, time.Minute)
 	machine.SetMSR(1, msrThermStatus, thermStatusThermal|thermStatusPowerLimit)
 	machine.InstallTool("stress-ng", StandInStressNGPassAfter(500*time.Millisecond))
 
@@ -173,10 +191,10 @@ func firstHeartbeat(t *testing.T, reports []Report) Report {
 
 func TestControllerKilledMidRunEndsAsABORTAtCollector(t *testing.T) {
 	collector := StartCollector(t)
-	machine := intelMachine(t, collector)
+	machine := intelMachine(t, collector, time.Minute)
 	machine.InstallTool("stress-ng", StandInStressNGHang())
 
-	controller := machine.StartController()
+	controller := machine.StartController(runTimeout)
 	runID := collector.WaitForReport(t, "heartbeat", 10*time.Second).RunID
 	controller.Kill()
 
@@ -200,7 +218,7 @@ func TestControllerKilledMidRunEndsAsABORTAtCollector(t *testing.T) {
 
 func TestCollectorDoesNotTimeOutARunThatKeepsHeartbeating(t *testing.T) {
 	collector := StartCollector(t)
-	machine := intelMachine(t, collector)
+	machine := intelMachine(t, collector, time.Minute)
 	// The tool runs for several missed-Heartbeat timeouts.
 	machine.InstallTool("stress-ng", StandInStressNGPassAfter(3*testHeartbeatTimeout))
 
@@ -220,8 +238,7 @@ func TestCollectorDoesNotTimeOutARunThatKeepsHeartbeating(t *testing.T) {
 
 func TestHangingToolEndsAsABORTAtCollector(t *testing.T) {
 	collector := StartCollector(t)
-	machine := intelMachine(t, collector)
-	machine.SetCPUDuration(time.Second)
+	machine := intelMachine(t, collector, time.Second)
 	machine.InstallTool("stress-ng", StandInStressNGHang())
 
 	res := machine.RunController(runTimeout)

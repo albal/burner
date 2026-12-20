@@ -15,19 +15,19 @@ import (
 
 func main() {
 	root := flag.String("root", "/", "system-files root (procfs, sysfs, SMBIOS); override to run against a fake machine")
-	// Test overrides of the Profile's settings; zero keeps the Profile's.
-	hbInterval := flag.Duration("heartbeat-interval", 0, "override the Heartbeat interval (tests)")
-	hbTimeout := flag.Duration("heartbeat-timeout", 0, "override the missed-Heartbeat timeout the Collector applies (tests)")
-	cpuDuration := flag.Duration("cpu-duration", 0, "override how long the CPU stress test runs (tests)")
+	retryWindow := flag.Duration("report-retry-window", controller.DefaultRetry.Window, "how long to keep retrying an undelivered Report")
+	retryBackoff := flag.Duration("report-retry-backoff", controller.DefaultRetry.InitialBackoff, "delay before the first Report delivery retry; doubles after each failure")
 	flag.Parse()
+
+	retry := controller.DefaultRetry
+	retry.Window, retry.InitialBackoff = *retryWindow, *retryBackoff
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(controller.Run(ctx, controller.Config{
-		Root:              sysroot.Root(*root),
-		Log:               os.Stderr,
-		HeartbeatInterval: *hbInterval,
-		HeartbeatTimeout:  *hbTimeout,
-		CPUDuration:       *cpuDuration,
+		Root:    sysroot.Root(*root),
+		Log:     os.Stderr,
+		Console: os.Stdout,
+		Retry:   retry,
 	}))
 }

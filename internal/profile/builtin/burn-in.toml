@@ -1,0 +1,11 @@
+# burn-in: extended stability, 8 hours or more.
+name = "burn-in"
+version = "1"
+end_of_run = "poweroff"
+
+[heartbeat]
+interval = "30s"
+missed = 3
+
+[cpu]
+duration = "8h"

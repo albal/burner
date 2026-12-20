@@ -40,6 +40,14 @@ type Envelope struct {
 	RunID         string     `json:"run_id"`
 	SentAt        time.Time  `json:"sent_at"`
 	Profile       ProfileRef `json:"profile"`
+	Machine       MachineID  `json:"machine"`
+}
+
+// MachineID ties a Run to a physical machine: the SMBIOS system UUID and
+// serial. A field the firmware does not provide is absent, never guessed.
+type MachineID struct {
+	SystemUUID string `json:"system_uuid,omitempty"`
+	Serial     string `json:"serial,omitempty"`
 }
 
 // ProfileRef identifies the Profile a Run uses.
@@ -51,20 +59,78 @@ type ProfileRef struct {
 // Started is sent when a Run begins.
 type Started struct {
 	Envelope
-	// Heartbeat tells the Collector how often to expect Heartbeats and when
-	// to give up on the Run.
+	// Heartbeat tells the Collector when to give up on the Run.
 	Heartbeat HeartbeatSettings `json:"heartbeat"`
+	Inventory Inventory         `json:"inventory"`
 }
 
-// HeartbeatSettings are a Run's Heartbeat interval and missed-Heartbeat
-// timeout. A Collector gives the Run an ABORT Verdict when TimeoutSeconds pass
-// without any Report from it and no final Report has arrived.
+// HeartbeatSettings are a Run's Heartbeat interval and how many Heartbeats
+// the Collector may miss before it gives the Run an ABORT Verdict.
 type HeartbeatSettings struct {
 	IntervalSeconds float64 `json:"interval_seconds"`
-	TimeoutSeconds  float64 `json:"timeout_seconds"`
+	Missed          int     `json:"missed"`
 }
 
-// Heartbeat is sent periodically while a Run is alive.
+// Inventory is the machine's hardware inventory. Every field is optional:
+// what the machine does not expose, or exposes only as a firmware
+// placeholder, is absent rather than guessed.
+type Inventory struct {
+	Board *Board `json:"board,omitempty"`
+	BIOS  *BIOS  `json:"bios,omitempty"`
+	CPUs  []CPU  `json:"cpus,omitempty"`  // SMBIOS type 4, one per socket
+	DIMMs []DIMM `json:"dimms,omitempty"` // SMBIOS type 17, one per slot
+	SPD   []SPD  `json:"spd,omitempty"`   // one per SPD EEPROM found on the SMBus
+}
+
+// SPD is one memory module's Serial Presence Detect EEPROM. Its serial
+// number matches the module's SMBIOS DIMM serial on most firmware.
+type SPD struct {
+	Device     string `json:"device"` // I2C device, e.g. "0-0050"
+	MemoryType string `json:"memory_type,omitempty"`
+	Serial     string `json:"serial,omitempty"`
+	PartNumber string `json:"part_number,omitempty"`
+	// ChecksumOK is false if the EEPROM's CRC does not match its contents:
+	// a corrupt SPD. It is a flag in the Report and does not on its own
+	// change the Verdict. Absent if the checksum could not be checked.
+	ChecksumOK *bool `json:"checksum_ok,omitempty"`
+}
+
+// Board is the baseboard (SMBIOS type 2).
+type Board struct {
+	Vendor string `json:"vendor,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Serial string `json:"serial,omitempty"`
+}
+
+// BIOS is the system firmware (SMBIOS type 0).
+type BIOS struct {
+	Vendor  string `json:"vendor,omitempty"`
+	Version string `json:"version,omitempty"`
+	Date    string `json:"date,omitempty"`
+}
+
+// CPU is one processor socket (SMBIOS type 4).
+type CPU struct {
+	Socket       string `json:"socket,omitempty"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	Version      string `json:"version,omitempty"`
+	// ID is the SMBIOS Processor ID (CPUID signature and feature flags) as
+	// dmidecode prints it, e.g. "57 06 05 00 FF FB EB BF".
+	ID string `json:"id,omitempty"`
+}
+
+// DIMM is one memory slot (SMBIOS type 17).
+type DIMM struct {
+	Locator      string `json:"locator,omitempty"`
+	BankLocator  string `json:"bank_locator,omitempty"`
+	Populated    *bool  `json:"populated,omitempty"` // absent if the firmware does not say
+	SizeMB       int    `json:"size_mb,omitempty"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	Serial       string `json:"serial,omitempty"`
+	PartNumber   string `json:"part_number,omitempty"`
+}
+
+// Heartbeat is sent every Heartbeat interval while a Run is alive.
 type Heartbeat struct {
 	Envelope
 	Telemetry Telemetry `json:"telemetry"`
@@ -92,7 +158,7 @@ type Frequency struct {
 	MHz float64 `json:"mhz"`
 }
 
-// FlagState is the state of a throttle flag. It is Unknown when it could not
+// FlagState is the state of a throttle flag. It is unknown when it could not
 // be read (e.g. kernel lockdown blocks MSR access); it is never guessed.
 type FlagState string
 
@@ -102,7 +168,7 @@ const (
 	FlagUnknown  FlagState = "unknown"
 )
 
-// Throttle holds the CPU throttle flags, each "active" if any CPU reports it.
+// Throttle holds the CPU throttle flags, each active if any CPU reports it.
 type Throttle struct {
 	Thermal    FlagState `json:"thermal"`     // thermal throttling now
 	PROCHOT    FlagState `json:"prochot"`     // PROCHOT#/FORCEPR# asserted now
@@ -121,7 +187,10 @@ type Progress struct {
 // Final is sent when a Run reaches its Verdict.
 type Final struct {
 	Envelope
-	Verdict        Verdict     `json:"verdict"`
+	Verdict Verdict `json:"verdict"`
+	// AbortReason says why the Run could not reach a PASS or FAIL Verdict;
+	// set only when Verdict is ABORT.
+	AbortReason    string      `json:"abort_reason,omitempty"`
 	Errors         ErrorCounts `json:"errors"`
 	ElapsedSeconds float64     `json:"elapsed_seconds"`
 	Warnings       []string    `json:"warnings"`

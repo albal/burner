@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,12 +76,39 @@ type Collector struct {
 	Dir string // where the Collector writes Reports
 }
 
-// StartCollector starts the reference Collector on a free local port. It is
-// stopped when the test ends.
-func StartCollector(t *testing.T) *Collector {
+// CollectorOption configures a reference Collector started by StartCollector.
+type CollectorOption func(*collectorConfig)
+
+type collectorConfig struct {
+	listen string
+	tls    *TLSFiles
+}
+
+// OnAddress makes the Collector listen on addr (host:port) instead of a free
+// port, e.g. to bring a Collector up where a controller is already retrying.
+func OnAddress(addr string) CollectorOption {
+	return func(c *collectorConfig) { c.listen = addr }
+}
+
+// WithTLS makes the Collector serve HTTPS with the given certificate and key.
+func WithTLS(files TLSFiles) CollectorOption {
+	return func(c *collectorConfig) { c.tls = &files }
+}
+
+// StartCollector starts the reference Collector, by default on a free local
+// port. It is stopped when the test ends.
+func StartCollector(t *testing.T, opts ...CollectorOption) *Collector {
 	t.Helper()
+	cfg := collectorConfig{listen: "127.0.0.1:0"}
+	for _, o := range opts {
+		o(&cfg)
+	}
 	dir := t.TempDir()
-	cmd := exec.Command(collectorBin, "-listen", "127.0.0.1:0", "-dir", dir)
+	args := []string{"-listen", cfg.listen, "-dir", dir}
+	if cfg.tls != nil {
+		args = append(args, "-tls-cert", cfg.tls.CertFile, "-tls-key", cfg.tls.KeyFile)
+	}
+	cmd := exec.Command(collectorBin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -110,14 +138,32 @@ func StartCollector(t *testing.T) *Collector {
 		}
 		for sc.Scan() { // keep draining
 		}
+		close(urlc) // the Collector exited without announcing an address
 	}()
 	select {
-	case u := <-urlc:
+	case u, ok := <-urlc:
+		if !ok {
+			cmd.Wait()
+			t.Fatalf("collector exited before announcing its address; stderr:\n%s", stderr.String())
+		}
 		return &Collector{URL: u, Dir: dir}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("collector did not announce its address; stderr:\n%s", stderr.String())
 		return nil
 	}
+}
+
+// UnusedAddress returns a local host:port that nothing is listening on, for a
+// Collector that is unavailable (or not available yet).
+func UnusedAddress(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
 }
 
 // Report is one Report message as the Collector stored it. The fields tests
@@ -127,6 +173,10 @@ type Report struct {
 	Kind          string `json:"kind"`
 	RunID         string `json:"run_id"`
 	Verdict       string `json:"verdict"`
+	Machine       struct {
+		SystemUUID string `json:"system_uuid"`
+		Serial     string `json:"serial"`
+	} `json:"machine"`
 
 	Fields map[string]any `json:"-"` // the whole message
 	File   string         `json:"-"` // where the Collector stored it
@@ -224,24 +274,46 @@ func (c *Collector) RunVerdict(t *testing.T, reports []Report) string {
 // (/proc, /sys, ...) and a directory of stand-in tools that is put first on
 // the controller's PATH.
 type Machine struct {
-	Root string
-	Bin  string
-	t    *testing.T
-
-	flags []string // extra controller flags, e.g. shortened Heartbeat settings
+	Root    string
+	Bin     string
+	actions string // log written by the end-of-Run action stand-ins
+	t       *testing.T
 }
 
-// NewMachine creates a fake machine with an empty kernel command line and no
-// tools installed.
+// NewMachine creates a fake machine with an empty kernel command line and only
+// the end-of-Run action stand-ins (poweroff, reboot, halt) installed.
 func NewMachine(t *testing.T) *Machine {
 	t.Helper()
 	base := t.TempDir()
-	m := &Machine{Root: filepath.Join(base, "root"), Bin: filepath.Join(base, "bin"), t: t}
+	m := &Machine{
+		Root:    filepath.Join(base, "root"),
+		Bin:     filepath.Join(base, "bin"),
+		actions: filepath.Join(base, "end-of-run-actions"),
+		t:       t,
+	}
 	if err := os.MkdirAll(m.Bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	m.SetCmdline("BOOT_IMAGE=/vmlinuz")
+	for _, action := range []string{"poweroff", "reboot", "halt"} {
+		m.InstallTool(action, StandInEndOfRunAction())
+	}
 	return m
+}
+
+// EndOfRunActions returns the end-of-Run actions the controller took, in
+// order, as recorded by StandInEndOfRunAction: the command name followed by
+// any arguments, e.g. "poweroff".
+func (m *Machine) EndOfRunActions() []string {
+	m.t.Helper()
+	data, err := os.ReadFile(m.actions)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
 // WriteFile writes a system file on the fake machine, e.g.
@@ -272,88 +344,79 @@ func (m *Machine) InstallTool(name, script string) {
 	}
 }
 
-// SetHeartbeat shortens the controller's Heartbeat interval and
-// missed-Heartbeat timeout so tests need not wait the real 30 s / 90 s.
-func (m *Machine) SetHeartbeat(interval, timeout time.Duration) {
-	m.flags = append(m.flags, "-heartbeat-interval", interval.String(), "-heartbeat-timeout", timeout.String())
-}
-
-// SetCPUDuration shortens how long the controller expects the CPU stress
-// tool to run.
-func (m *Machine) SetCPUDuration(d time.Duration) {
-	m.flags = append(m.flags, "-cpu-duration", d.String())
-}
-
-func (m *Machine) controllerCmd(ctx context.Context) *exec.Cmd {
-	args := append([]string{"-root", m.Root}, m.flags...)
-	cmd := exec.CommandContext(ctx, controllerBin, args...)
-	cmd.Env = append(os.Environ(), "PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin")
-	return cmd
-}
-
-// RunningController is a controller process started by StartController.
-type RunningController struct {
-	cmd *exec.Cmd
-	out *bytes.Buffer
-}
-
-// StartController starts the controller against the fake machine without
-// waiting for it. It is killed when the test ends.
-func (m *Machine) StartController() *RunningController {
-	m.t.Helper()
-	cmd := m.controllerCmd(context.Background())
-	// Own process group, so Kill also takes the controller's stand-in tools.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	out := &bytes.Buffer{}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Start(); err != nil {
-		m.t.Fatalf("starting controller: %v", err)
-	}
-	rc := &RunningController{cmd: cmd, out: out}
-	m.t.Cleanup(func() {
-		rc.Kill()
-		if m.t.Failed() {
-			m.t.Logf("controller output:\n%s", out.String())
-		}
-	})
-	return rc
-}
-
-// Kill kills the controller as a crash or power loss would: no chance to
-// send another Report.
-func (rc *RunningController) Kill() {
-	if rc.cmd.ProcessState == nil {
-		syscall.Kill(-rc.cmd.Process.Pid, syscall.SIGKILL)
-		rc.cmd.Wait()
-	}
-}
-
 // Result is how the controller process ended.
 type Result struct {
 	ExitCode int
-	Output   string // combined stdout and stderr
+	Output   string // combined stdout and stderr (stdout is the console)
 }
 
 // RunController runs the controller binary against the fake machine and waits
-// for it to exit (failing the test after timeout).
-func (m *Machine) RunController(timeout time.Duration) Result {
+// for it to exit (failing the test after timeout). args are extra
+// command-line flags for the controller.
+func (m *Machine) RunController(timeout time.Duration, args ...string) Result {
+	m.t.Helper()
+	return m.StartController(timeout, args...).Wait()
+}
+
+// Controller is a controller process started by StartController.
+type Controller struct {
+	m      *Machine
+	cmd    *exec.Cmd
+	out    *bytes.Buffer
+	ctx    context.Context
+	cancel context.CancelFunc
+	err    error
+	done   chan struct{}
+}
+
+// StartController starts the controller binary against the fake machine
+// without waiting for it; call Wait for its Result. It is killed after
+// timeout.
+func (m *Machine) StartController(timeout time.Duration, args ...string) *Controller {
 	m.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := m.controllerCmd(ctx)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		m.t.Fatalf("controller did not exit within %v; output:\n%s", timeout, out.String())
+	cmd := exec.CommandContext(ctx, controllerBin, append([]string{"-root", m.Root}, args...)...)
+	// Own process group, so Kill also takes the controller's stand-in tools.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Env = append(os.Environ(),
+		"PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin",
+		"BURNER_TESTPOINT_ACTIONS="+m.actions,
+	)
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		cancel()
+		m.t.Fatalf("starting controller: %v", err)
 	}
-	res := Result{Output: out.String()}
+	c := &Controller{m: m, cmd: cmd, out: out, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	go func() { c.err = cmd.Wait(); close(c.done) }()
+	m.t.Cleanup(func() { cancel(); <-c.done })
+	return c
+}
+
+// Kill kills the controller and its tools, as a crash or power loss would:
+// no chance to send another Report.
+func (c *Controller) Kill() {
+	syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+	<-c.done
+}
+
+// Wait waits for the controller to exit and returns how it ended.
+func (c *Controller) Wait() Result {
+	c.m.t.Helper()
+	<-c.done
+	defer c.cancel()
+	if c.ctx.Err() != nil {
+		c.m.t.Fatalf("controller did not exit in time; output:\n%s", c.out.String())
+	}
+	res := Result{Output: c.out.String()}
 	var exit *exec.ExitError
 	switch {
-	case errors.As(err, &exit):
+	case errors.As(c.err, &exit):
 		res.ExitCode = exit.ExitCode()
-	case err != nil:
-		m.t.Fatalf("running controller: %v", err)
+	case c.err != nil:
+		c.m.t.Fatalf("running controller: %v", c.err)
 	}
 	return res
 }
