@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,12 +75,39 @@ type Collector struct {
 	Dir string // where the Collector writes Reports
 }
 
-// StartCollector starts the reference Collector on a free local port. It is
-// stopped when the test ends.
-func StartCollector(t *testing.T) *Collector {
+// CollectorOption configures a reference Collector started by StartCollector.
+type CollectorOption func(*collectorConfig)
+
+type collectorConfig struct {
+	listen string
+	tls    *TLSFiles
+}
+
+// OnAddress makes the Collector listen on addr (host:port) instead of a free
+// port, e.g. to bring a Collector up where a controller is already retrying.
+func OnAddress(addr string) CollectorOption {
+	return func(c *collectorConfig) { c.listen = addr }
+}
+
+// WithTLS makes the Collector serve HTTPS with the given certificate and key.
+func WithTLS(files TLSFiles) CollectorOption {
+	return func(c *collectorConfig) { c.tls = &files }
+}
+
+// StartCollector starts the reference Collector, by default on a free local
+// port. It is stopped when the test ends.
+func StartCollector(t *testing.T, opts ...CollectorOption) *Collector {
 	t.Helper()
+	cfg := collectorConfig{listen: "127.0.0.1:0"}
+	for _, o := range opts {
+		o(&cfg)
+	}
 	dir := t.TempDir()
-	cmd := exec.Command(collectorBin, "-listen", "127.0.0.1:0", "-dir", dir)
+	args := []string{"-listen", cfg.listen, "-dir", dir}
+	if cfg.tls != nil {
+		args = append(args, "-tls-cert", cfg.tls.CertFile, "-tls-key", cfg.tls.KeyFile)
+	}
+	cmd := exec.Command(collectorBin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -109,14 +137,32 @@ func StartCollector(t *testing.T) *Collector {
 		}
 		for sc.Scan() { // keep draining
 		}
+		close(urlc) // the Collector exited without announcing an address
 	}()
 	select {
-	case u := <-urlc:
+	case u, ok := <-urlc:
+		if !ok {
+			cmd.Wait()
+			t.Fatalf("collector exited before announcing its address; stderr:\n%s", stderr.String())
+		}
 		return &Collector{URL: u, Dir: dir}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("collector did not announce its address; stderr:\n%s", stderr.String())
 		return nil
 	}
+}
+
+// UnusedAddress returns a local host:port that nothing is listening on, for a
+// Collector that is unavailable (or not available yet).
+func UnusedAddress(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
 }
 
 // Report is one Report message as the Collector stored it. The fields tests
@@ -235,30 +281,63 @@ func (m *Machine) InstallTool(name, script string) {
 // Result is how the controller process ended.
 type Result struct {
 	ExitCode int
-	Output   string // combined stdout and stderr
+	Output   string // combined stdout and stderr (stdout is the console)
 }
 
 // RunController runs the controller binary against the fake machine and waits
-// for it to exit (failing the test after timeout).
-func (m *Machine) RunController(timeout time.Duration) Result {
+// for it to exit (failing the test after timeout). args are extra
+// command-line flags for the controller.
+func (m *Machine) RunController(timeout time.Duration, args ...string) Result {
+	m.t.Helper()
+	return m.StartController(timeout, args...).Wait()
+}
+
+// Controller is a controller process started by StartController.
+type Controller struct {
+	m      *Machine
+	cmd    *exec.Cmd
+	out    *bytes.Buffer
+	ctx    context.Context
+	cancel context.CancelFunc
+	err    error
+	done   chan struct{}
+}
+
+// StartController starts the controller binary against the fake machine
+// without waiting for it; call Wait for its Result. It is killed after
+// timeout.
+func (m *Machine) StartController(timeout time.Duration, args ...string) *Controller {
 	m.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, controllerBin, "-root", m.Root)
+	cmd := exec.CommandContext(ctx, controllerBin, append([]string{"-root", m.Root}, args...)...)
 	cmd.Env = append(os.Environ(), "PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin")
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		m.t.Fatalf("controller did not exit within %v; output:\n%s", timeout, out.String())
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		cancel()
+		m.t.Fatalf("starting controller: %v", err)
 	}
-	res := Result{Output: out.String()}
+	c := &Controller{m: m, cmd: cmd, out: out, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	go func() { c.err = cmd.Wait(); close(c.done) }()
+	m.t.Cleanup(func() { cancel(); <-c.done })
+	return c
+}
+
+// Wait waits for the controller to exit and returns how it ended.
+func (c *Controller) Wait() Result {
+	c.m.t.Helper()
+	<-c.done
+	defer c.cancel()
+	if c.ctx.Err() != nil {
+		c.m.t.Fatalf("controller did not exit in time; output:\n%s", c.out.String())
+	}
+	res := Result{Output: c.out.String()}
 	var exit *exec.ExitError
 	switch {
-	case errors.As(err, &exit):
+	case errors.As(c.err, &exit):
 		res.ExitCode = exit.ExitCode()
-	case err != nil:
-		m.t.Fatalf("running controller: %v", err)
+	case c.err != nil:
+		c.m.t.Fatalf("running controller: %v", c.err)
 	}
 	return res
 }
