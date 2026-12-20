@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -186,8 +188,15 @@ type Report struct {
 // Run's Reports in the order the Collector received them.
 func (c *Collector) Runs(t *testing.T) map[string][]Report {
 	t.Helper()
+	return readRuns(t, c.Dir)
+}
+
+// readRuns reads Reports stored the way the Collector stores them: one
+// directory per Run ID holding numbered <seq>-<kind>.json files.
+func readRuns(t *testing.T, dir string) map[string][]Report {
+	t.Helper()
 	runs := map[string][]Report{}
-	runDirs, err := os.ReadDir(c.Dir)
+	runDirs, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +204,7 @@ func (c *Collector) Runs(t *testing.T) map[string][]Report {
 		if !rd.IsDir() {
 			continue
 		}
-		files, err := filepath.Glob(filepath.Join(c.Dir, rd.Name(), "*.json"))
+		files, err := filepath.Glob(filepath.Join(dir, rd.Name(), "*.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,9 +232,13 @@ func (c *Collector) Runs(t *testing.T) map[string][]Report {
 // failing the test if there is not exactly one.
 func (c *Collector) OnlyRun(t *testing.T) []Report {
 	t.Helper()
-	runs := c.Runs(t)
+	return onlyRun(t, c.Runs(t))
+}
+
+func onlyRun(t *testing.T, runs map[string][]Report) []Report {
+	t.Helper()
 	if len(runs) != 1 {
-		t.Fatalf("collector has %d Runs, want 1: %v", len(runs), runs)
+		t.Fatalf("%d Runs stored, want 1: %v", len(runs), runs)
 	}
 	for _, reports := range runs {
 		return reports
@@ -348,6 +361,7 @@ func (m *Machine) InstallTool(name, script string) {
 type Result struct {
 	ExitCode int
 	Output   string // combined stdout and stderr (stdout is the console)
+	Console  string // stdout alone: what the machine's screen showed
 }
 
 // RunController runs the controller binary against the fake machine and waits
@@ -362,7 +376,8 @@ func (m *Machine) RunController(timeout time.Duration, args ...string) Result {
 type Controller struct {
 	m      *Machine
 	cmd    *exec.Cmd
-	out    *bytes.Buffer
+	out    *syncBuffer // stdout and stderr
+	stdout *syncBuffer
 	ctx    context.Context
 	cancel context.CancelFunc
 	err    error
@@ -383,13 +398,13 @@ func (m *Machine) StartController(timeout time.Duration, args ...string) *Contro
 		"PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin",
 		"BURNER_TESTPOINT_ACTIONS="+m.actions,
 	)
-	out := &bytes.Buffer{}
-	cmd.Stdout, cmd.Stderr = out, out
+	out, stdout := &syncBuffer{}, &syncBuffer{}
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(out, stdout), out
 	if err := cmd.Start(); err != nil {
 		cancel()
 		m.t.Fatalf("starting controller: %v", err)
 	}
-	c := &Controller{m: m, cmd: cmd, out: out, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	c := &Controller{m: m, cmd: cmd, out: out, stdout: stdout, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	go func() { c.err = cmd.Wait(); close(c.done) }()
 	m.t.Cleanup(func() { cancel(); <-c.done })
 	return c
@@ -410,7 +425,7 @@ func (c *Controller) Wait() Result {
 	if c.ctx.Err() != nil {
 		c.m.t.Fatalf("controller did not exit in time; output:\n%s", c.out.String())
 	}
-	res := Result{Output: c.out.String()}
+	res := Result{Output: c.out.String(), Console: c.stdout.String()}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(c.err, &exit):
@@ -419,4 +434,61 @@ func (c *Controller) Wait() Result {
 		c.m.t.Fatalf("running controller: %v", c.err)
 	}
 	return res
+}
+
+// syncBuffer is a bytes.Buffer safe for the concurrent writes of a process's
+// stdout and stderr copiers.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// DefaultReportPartition is where the controller looks for the USB Report
+// partition when the kernel command line has no report_dir=.
+const DefaultReportPartition = "/mnt/burner-reports"
+
+// ReportPartition is a fixture directory standing in for the USB Report
+// partition, mounted on the fake machine.
+type ReportPartition struct {
+	Dir string // the directory on the test host
+}
+
+// MountReportPartition creates an empty Report partition on the fake machine
+// at its machine path (e.g. DefaultReportPartition).
+func (m *Machine) MountReportPartition(path string) *ReportPartition {
+	m.t.Helper()
+	dir := filepath.Join(m.Root, filepath.FromSlash(path))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		m.t.Fatal(err)
+	}
+	return &ReportPartition{Dir: dir}
+}
+
+// OnlyRun returns the JSON Reports of the single Run on the partition, in the
+// order they were written, failing the test if there is not exactly one Run.
+func (p *ReportPartition) OnlyRun(t *testing.T) []Report {
+	t.Helper()
+	return onlyRun(t, readRuns(t, p.Dir))
+}
+
+// Summary returns the human-readable summary of a Run on the partition.
+func (p *ReportPartition) Summary(t *testing.T, runID string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(p.Dir, runID, "summary.txt"))
+	if err != nil {
+		t.Fatalf("reading the Run's summary: %v", err)
+	}
+	return string(data)
 }

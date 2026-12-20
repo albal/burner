@@ -79,6 +79,10 @@ func (s *sender) deliver(ctx context.Context, kind report.Kind, msg any) error {
 	}
 }
 
+func (s *sender) String() string { return s.baseURL }
+
+func (s *sender) heartbeat(ctx context.Context, hb report.Heartbeat) error { return s.send(ctx, hb) }
+
 // send makes one delivery attempt.
 func (s *sender) send(ctx context.Context, msg any) error {
 	body, err := json.Marshal(msg)

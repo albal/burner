@@ -47,19 +47,7 @@ func Run(ctx context.Context, cfg Config) int {
 		logf("reading kernel command line: %v", err)
 		return ExitError
 	}
-	reportURL, _ := cmdline.Get("report_url")
-	if reportURL == "" {
-		logf("no report_url= on the kernel command line")
-		return ExitError
-	}
-	var caPEM []byte
-	if caPath, _ := cmdline.Get("report_ca"); caPath != "" {
-		if caPEM, err = cfg.Root.ReadFile(caPath); err != nil {
-			logf("reading report_ca: %v", err)
-			return ExitError
-		}
-	}
-	sender, err := newSender(reportURL, caPEM, cfg.Retry, logf)
+	dest, err := newDestination(cfg, cmdline, logf)
 	if err != nil {
 		logf("%v", err)
 		return ExitError
@@ -89,7 +77,7 @@ func Run(ctx context.Context, cfg Config) int {
 			Injected:      p.Inject,
 		}
 	}
-	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, reportURL)
+	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, dest)
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
 	// A Run whose started Report is lost still runs: its Verdict may yet reach
@@ -102,7 +90,7 @@ func Run(ctx context.Context, cfg Config) int {
 			Missed:          p.Heartbeat.Missed,
 		},
 	}
-	if err := sender.deliver(ctx, report.KindStarted, started); err != nil {
+	if err := dest.deliver(ctx, report.KindStarted, started); err != nil {
 		logf("delivering started Report: %v; continuing the Run", err)
 		final.Warnings = append(final.Warnings, fmt.Sprintf("started Report was not delivered: %v", err))
 	}
@@ -119,7 +107,7 @@ func Run(ctx context.Context, cfg Config) int {
 				Progress:  progress,
 			}
 			// One attempt: the next Heartbeat supersedes a lost one.
-			if err := sender.send(ctx, hb); err != nil {
+			if err := dest.heartbeat(ctx, hb); err != nil {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
@@ -129,9 +117,9 @@ func Run(ctx context.Context, cfg Config) int {
 	final.Envelope = envelope(report.KindFinal)
 	final.ElapsedSeconds = time.Since(start).Seconds()
 	logf("Verdict %s", final.Verdict)
-	if err := sender.deliver(ctx, report.KindFinal, final); err != nil {
+	if err := dest.deliver(ctx, report.KindFinal, final); err != nil {
 		logf("delivering final Report: %v; halting", err)
-		showHalt(cfg.Console, final.Verdict, runID, reportURL)
+		showHalt(cfg.Console, final.Verdict, runID, dest)
 		return ExitUndelivered
 	}
 
@@ -140,6 +128,37 @@ func Run(ctx context.Context, cfg Config) int {
 		return ExitError
 	}
 	return ExitDelivered
+}
+
+// destination is where a Run's Reports go: a Collector (report_url=) or the
+// USB Report partition.
+type destination interface {
+	// deliver stores a started or final Report, retrying as the destination
+	// allows; an error means it was not delivered.
+	deliver(ctx context.Context, kind report.Kind, msg any) error
+	// heartbeat makes one attempt to deliver a Heartbeat.
+	heartbeat(ctx context.Context, hb report.Heartbeat) error
+	// String describes the destination for the log and the halt screen.
+	String() string
+}
+
+// newDestination chooses where Reports go: the Collector at report_url= if it
+// is given, else the USB Report partition mounted at report_dir= (default
+// DefaultReportDir).
+func newDestination(cfg Config, cmdline sysroot.Cmdline, logf func(string, ...any)) (destination, error) {
+	reportURL, _ := cmdline.Get("report_url")
+	if reportURL == "" {
+		dir, _ := cmdline.Get("report_dir")
+		return newUSBWriter(cfg.Root, cmp.Or(dir, DefaultReportDir))
+	}
+	var caPEM []byte
+	if caPath, _ := cmdline.Get("report_ca"); caPath != "" {
+		var err error
+		if caPEM, err = cfg.Root.ReadFile(caPath); err != nil {
+			return nil, fmt.Errorf("reading report_ca: %w", err)
+		}
+	}
+	return newSender(reportURL, caPEM, cfg.Retry, logf)
 }
 
 // endOfRun takes the end-of-Run action by running the command of the same name
