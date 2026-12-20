@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -186,8 +188,15 @@ type Report struct {
 // Run's Reports in the order the Collector received them.
 func (c *Collector) Runs(t *testing.T) map[string][]Report {
 	t.Helper()
+	return readRuns(t, c.Dir)
+}
+
+// readRuns reads Reports stored the way the Collector stores them: one
+// directory per Run ID holding numbered <seq>-<kind>.json files.
+func readRuns(t *testing.T, dir string) map[string][]Report {
+	t.Helper()
 	runs := map[string][]Report{}
-	runDirs, err := os.ReadDir(c.Dir)
+	runDirs, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +204,7 @@ func (c *Collector) Runs(t *testing.T) map[string][]Report {
 		if !rd.IsDir() {
 			continue
 		}
-		files, err := filepath.Glob(filepath.Join(c.Dir, rd.Name(), "*.json"))
+		files, err := filepath.Glob(filepath.Join(dir, rd.Name(), "*.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,9 +232,13 @@ func (c *Collector) Runs(t *testing.T) map[string][]Report {
 // failing the test if there is not exactly one.
 func (c *Collector) OnlyRun(t *testing.T) []Report {
 	t.Helper()
-	runs := c.Runs(t)
+	return onlyRun(t, c.Runs(t))
+}
+
+func onlyRun(t *testing.T, runs map[string][]Report) []Report {
+	t.Helper()
 	if len(runs) != 1 {
-		t.Fatalf("collector has %d Runs, want 1: %v", len(runs), runs)
+		t.Fatalf("%d Runs stored, want 1: %v", len(runs), runs)
 	}
 	for _, reports := range runs {
 		return reports
@@ -277,12 +290,14 @@ type Machine struct {
 	Root    string
 	Bin     string
 	actions string // log written by the end-of-Run action stand-ins
-	calls   string // directory of per-tool invocation logs written by InstallTool
+	calls   string // log written by stand-ins that record their calls
 	t       *testing.T
 }
 
-// NewMachine creates a fake machine with an empty kernel command line and only
-// the end-of-Run action stand-ins (poweroff, reboot, halt) installed.
+// NewMachine creates a fake machine with an empty kernel command line, 4 GiB
+// of free RAM in /proc/meminfo, no EDAC, the end-of-Run action stand-ins
+// (poweroff, reboot, halt) and passing RAM tool stand-ins (stressapptest,
+// memtester) installed. Tests replace any of these as they need.
 func NewMachine(t *testing.T) *Machine {
 	t.Helper()
 	base := t.TempDir()
@@ -293,16 +308,83 @@ func NewMachine(t *testing.T) *Machine {
 		calls:   filepath.Join(base, "tool-calls"),
 		t:       t,
 	}
-	for _, dir := range []string{m.Bin, m.calls} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(m.Bin, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	m.SetCmdline("BOOT_IMAGE=/vmlinuz")
+	m.SetFreeRAM(4096)
 	for _, action := range []string{"poweroff", "reboot", "halt"} {
 		m.InstallTool(action, StandInEndOfRunAction())
 	}
+	m.InstallTool("stressapptest", StandInStressapptestPass())
+	m.InstallTool("memtester", StandInMemtesterPass())
 	return m
+}
+
+// SetFreeRAM writes a /proc/meminfo whose MemAvailable is mb MiB.
+func (m *Machine) SetFreeRAM(mb int) {
+	m.t.Helper()
+	m.WriteFile("/proc/meminfo", fmt.Sprintf(
+		"MemTotal:       %8d kB\nMemFree:        %8d kB\nMemAvailable:   %8d kB\nBuffers:            2048 kB\n",
+		2*mb*1024, mb*1024-4096, mb*1024))
+}
+
+// EDAC is one EDAC memory controller's error counters, as Linux exposes them
+// under /sys/devices/system/edac/mc/mc<N>/.
+type EDAC struct {
+	Corrected, Uncorrected int
+}
+
+func edacDir(mc int) string { return fmt.Sprintf("/sys/devices/system/edac/mc/mc%d", mc) }
+
+// SetEDAC exposes EDAC memory controller mc with the given counters, as a
+// machine with ECC RAM and an EDAC driver loaded does. A new Machine has no
+// EDAC.
+func (m *Machine) SetEDAC(mc int, c EDAC) {
+	m.t.Helper()
+	dir := edacDir(mc)
+	m.WriteFile(dir+"/mc_name", fmt.Sprintf("Skylake Socket#0 IMC#%d\n", mc))
+	m.WriteFile(dir+"/ce_count", fmt.Sprintf("%d\n", c.Corrected))
+	m.WriteFile(dir+"/ue_count", fmt.Sprintf("%d\n", c.Uncorrected))
+	m.WriteFile(dir+"/ce_noinfo_count", "0\n")
+	m.WriteFile(dir+"/ue_noinfo_count", "0\n")
+	m.WriteFile(dir+"/dimm0/dimm_label", fmt.Sprintf("CPU_SrcID#0_MC#%d_Chan#0_DIMM#0\n", mc))
+	m.WriteFile(dir+"/dimm0/dimm_location", "channel 0 slot 0 \n")
+	m.WriteFile(dir+"/dimm0/dimm_ce_count", fmt.Sprintf("%d\n", c.Corrected))
+	m.WriteFile(dir+"/dimm0/dimm_ue_count", fmt.Sprintf("%d\n", c.Uncorrected))
+}
+
+// SetEDACScript returns shell commands that change EDAC memory controller
+// mc's counters (set up by SetEDAC) to c. Prefix a stand-in tool with it to
+// make errors occur during a Run.
+func (m *Machine) SetEDACScript(mc int, c EDAC) string {
+	dir := filepath.Join(m.Root, filepath.FromSlash(edacDir(mc)))
+	return fmt.Sprintf("echo %d > '%s/ce_count'\necho %d > '%s/ue_count'\necho %d > '%s/dimm0/dimm_ce_count'\necho %d > '%s/dimm0/dimm_ue_count'\n",
+		c.Corrected, dir, c.Uncorrected, dir, c.Corrected, dir, c.Uncorrected, dir)
+}
+
+// ToolCalls returns the calls of a stand-in tool that records them (see
+// StandInStressapptestPass and friends), in order, each as its arguments
+// joined by spaces.
+func (m *Machine) ToolCalls(name string) []string {
+	m.t.Helper()
+	data, err := os.ReadFile(m.calls)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	var calls []string
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSuffix(line, "\n")
+		if args, ok := strings.CutPrefix(line, name+" "); ok {
+			calls = append(calls, args)
+		} else if line == name {
+			calls = append(calls, "")
+		}
+	}
+	return calls
 }
 
 // EndOfRunActions returns the end-of-Run actions the controller took, in
@@ -341,33 +423,18 @@ func (m *Machine) SetCmdline(cmdline string) {
 
 // InstallTool puts a stand-in tool on the machine's PATH. script is a POSIX
 // shell script body; see the StandIn* helpers for ready-made behaviours.
-// Every invocation's arguments are recorded for ToolCalls.
 func (m *Machine) InstallTool(name, script string) {
 	m.t.Helper()
-	record := fmt.Sprintf("echo \"$*\" >> '%s'\n", filepath.Join(m.calls, name))
-	if err := os.WriteFile(filepath.Join(m.Bin, name), []byte("#!/bin/sh\n"+record+script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(m.Bin, name), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		m.t.Fatal(err)
 	}
-}
-
-// ToolCalls returns the arguments of every invocation of the stand-in tool
-// name, in order, one space-joined string per invocation.
-func (m *Machine) ToolCalls(name string) []string {
-	m.t.Helper()
-	data, err := os.ReadFile(filepath.Join(m.calls, name))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
 // Result is how the controller process ended.
 type Result struct {
 	ExitCode int
 	Output   string // combined stdout and stderr (stdout is the console)
+	Console  string // stdout alone: what the machine's screen showed
 }
 
 // RunController runs the controller binary against the fake machine and waits
@@ -382,7 +449,8 @@ func (m *Machine) RunController(timeout time.Duration, args ...string) Result {
 type Controller struct {
 	m      *Machine
 	cmd    *exec.Cmd
-	out    *bytes.Buffer
+	out    *syncBuffer // stdout and stderr
+	stdout *syncBuffer
 	ctx    context.Context
 	cancel context.CancelFunc
 	err    error
@@ -402,14 +470,15 @@ func (m *Machine) StartController(timeout time.Duration, args ...string) *Contro
 	cmd.Env = append(os.Environ(),
 		"PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin",
 		"BURNER_TESTPOINT_ACTIONS="+m.actions,
+		"BURNER_TESTPOINT_CALLS="+m.calls,
 	)
-	out := &bytes.Buffer{}
-	cmd.Stdout, cmd.Stderr = out, out
+	out, stdout := &syncBuffer{}, &syncBuffer{}
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(out, stdout), out
 	if err := cmd.Start(); err != nil {
 		cancel()
 		m.t.Fatalf("starting controller: %v", err)
 	}
-	c := &Controller{m: m, cmd: cmd, out: out, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	c := &Controller{m: m, cmd: cmd, out: out, stdout: stdout, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	go func() { c.err = cmd.Wait(); close(c.done) }()
 	m.t.Cleanup(func() { cancel(); <-c.done })
 	return c
@@ -439,7 +508,7 @@ func (c *Controller) Wait() Result {
 	if c.ctx.Err() != nil {
 		c.m.t.Fatalf("controller did not exit in time; output:\n%s", c.out.String())
 	}
-	res := Result{Output: c.out.String()}
+	res := Result{Output: c.out.String(), Console: c.stdout.String()}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(c.err, &exit):
@@ -448,4 +517,61 @@ func (c *Controller) Wait() Result {
 		c.m.t.Fatalf("running controller: %v", c.err)
 	}
 	return res
+}
+
+// syncBuffer is a bytes.Buffer safe for the concurrent writes of a process's
+// stdout and stderr copiers.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// DefaultReportPartition is where the controller looks for the USB Report
+// partition when the kernel command line has no report_dir=.
+const DefaultReportPartition = "/mnt/burner-reports"
+
+// ReportPartition is a fixture directory standing in for the USB Report
+// partition, mounted on the fake machine.
+type ReportPartition struct {
+	Dir string // the directory on the test host
+}
+
+// MountReportPartition creates an empty Report partition on the fake machine
+// at its machine path (e.g. DefaultReportPartition).
+func (m *Machine) MountReportPartition(path string) *ReportPartition {
+	m.t.Helper()
+	dir := filepath.Join(m.Root, filepath.FromSlash(path))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		m.t.Fatal(err)
+	}
+	return &ReportPartition{Dir: dir}
+}
+
+// OnlyRun returns the JSON Reports of the single Run on the partition, in the
+// order they were written, failing the test if there is not exactly one Run.
+func (p *ReportPartition) OnlyRun(t *testing.T) []Report {
+	t.Helper()
+	return onlyRun(t, readRuns(t, p.Dir))
+}
+
+// Summary returns the human-readable summary of a Run on the partition.
+func (p *ReportPartition) Summary(t *testing.T, runID string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(p.Dir, runID, "summary.txt"))
+	if err != nil {
+		t.Fatalf("reading the Run's summary: %v", err)
+	}
+	return string(data)
 }

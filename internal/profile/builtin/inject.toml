@@ -2,7 +2,7 @@
 # result as a mismatch, to prove the detection -> FAIL -> Report path works.
 # Its Verdict is FAIL and its Reports carry injected: true.
 name = "inject"
-version = "1"
+version = "2"
 end_of_run = "poweroff"
 inject = true
 
@@ -12,3 +12,8 @@ missed = 3
 
 [cpu]
 duration = "1m"
+workloads = ["integer", "cache", "fp-simd", "mixed"]
+
+[thermal]
+critical_celsius = 95
+poll_interval = "1s"

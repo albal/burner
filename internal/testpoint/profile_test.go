@@ -22,7 +22,7 @@ func TestBuiltInProfileIsRecordedInEveryReport(t *testing.T) {
 			reports := collector.OnlyRun(t)
 			assertKinds(t, reports, "started", "final")
 			for _, r := range reports {
-				assertProfile(t, r, name, "1")
+				assertProfile(t, r, name, "3")
 			}
 			if got := reports[1].Verdict; got != "PASS" {
 				t.Errorf("final Verdict %q, want PASS", got)
@@ -267,6 +267,6 @@ func TestWithoutProfileTheRunUsesStandard(t *testing.T) {
 		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
 	}
 	for _, r := range collector.OnlyRun(t) {
-		assertProfile(t, r, "standard", "1")
+		assertProfile(t, r, "standard", "3")
 	}
 }

@@ -1,6 +1,6 @@
 # standard: the default lane check, about 1 hour.
 name = "standard"
-version = "1"
+version = "3"
 end_of_run = "poweroff"
 
 [heartbeat]
@@ -8,4 +8,16 @@ interval = "30s"
 missed = 3
 
 [cpu]
-duration = "1h"
+duration = "30m"
+workloads = ["integer", "cache", "fp-simd", "mixed"]
+
+[thermal]
+critical_celsius = 95
+poll_interval = "1s"
+
+[ram]
+free_percent = 90
+stressapptest = "30m"
+
+[ecc]
+corrected_threshold = 0

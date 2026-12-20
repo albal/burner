@@ -23,7 +23,7 @@ func TestInjectedRunGivesFAILAndIsFlaggedInEveryReport(t *testing.T) {
 		t.Errorf("errors.verification_mismatches = %v, want 1 (the injected mismatch)", got)
 	}
 	for _, r := range reports {
-		assertProfile(t, r, "inject", "1")
+		assertProfile(t, r, "inject", "2")
 		assertInjected(t, r, true)
 	}
 }

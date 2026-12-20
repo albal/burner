@@ -184,7 +184,7 @@ type Throttle struct {
 type Progress struct {
 	Test           string  `json:"test"` // the test running now, e.g. "cpu"
 	ElapsedSeconds float64 `json:"elapsed_seconds"`
-	PlannedSeconds float64 `json:"planned_seconds"`
+	PlannedSeconds float64 `json:"planned_seconds"` // 0 if the test's duration is not known in advance
 }
 
 // Final is sent when a Run reaches its Verdict.
@@ -197,6 +197,59 @@ type Final struct {
 	Errors         ErrorCounts `json:"errors"`
 	ElapsedSeconds float64     `json:"elapsed_seconds"`
 	Warnings       []string    `json:"warnings"`
+	// RAM describes the RAM verification stage; absent if the Profile has
+	// none.
+	RAM *RAM `json:"ram,omitempty"`
+	// FirstFailingAddress is where RAM verification first found a fault;
+	// absent if it found none or the tool did not say where.
+	FirstFailingAddress *FailingAddress `json:"first_failing_address,omitempty"`
+	// ECC is the machine's ECC memory error counts; absent if the Run did
+	// not get as far as reading them.
+	ECC *ECC `json:"ecc,omitempty"`
+}
+
+// ECC is a Run's ECC memory error counts from EDAC. If the machine does not
+// expose them (non-ECC RAM, ECC disabled, no EDAC driver) Exposed is false and
+// there are no counts: unknown, not zero.
+type ECC struct {
+	Exposed bool `json:"exposed"`
+	*ECCCounts
+}
+
+// ECCCounts are the ECC error counts of a machine that exposes them.
+type ECCCounts struct {
+	// Corrected and Uncorrected count the errors during the Run: between
+	// the start and the end of its tests.
+	Corrected   int `json:"corrected"`
+	Uncorrected int `json:"uncorrected"`
+	// CorrectedBeforeRun and UncorrectedBeforeRun count the errors since
+	// boot, before the Run's tests started.
+	CorrectedBeforeRun   int `json:"corrected_before_run"`
+	UncorrectedBeforeRun int `json:"uncorrected_before_run"`
+	// CorrectedThreshold is the Profile's threshold: more corrected errors
+	// during the Run is a FAIL.
+	CorrectedThreshold int `json:"corrected_threshold"`
+}
+
+// FailingAddress is where a RAM tool found a fault, in whichever forms the
+// tool gave it. A form the tool did not give is absent.
+type FailingAddress struct {
+	Tool string `json:"tool"` // "stressapptest" or "memtester"
+	// PhysicalAddress is the physical memory address, the one that maps to a
+	// DIMM.
+	PhysicalAddress string `json:"physical_address,omitempty"`
+	// VirtualAddress is the address in the tool's own address space.
+	VirtualAddress string `json:"virtual_address,omitempty"`
+	// BufferOffset is the offset into the tool's test buffer (memtester):
+	// neither a physical nor a virtual address.
+	BufferOffset string `json:"buffer_offset,omitempty"`
+}
+
+// RAM is what the RAM verification stage tested.
+type RAM struct {
+	// TestedMB is how much RAM, in MiB, each RAM tool tested: the Profile's
+	// share of the machine's free RAM.
+	TestedMB int `json:"tested_mb"`
 }
 
 // ErrorCounts are the error counters in a final Report.

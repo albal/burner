@@ -56,19 +56,7 @@ func Run(ctx context.Context, cfg Config) int {
 		logf("reading kernel command line: %v", err)
 		return ExitError
 	}
-	reportURL, _ := cmdline.Get("report_url")
-	if reportURL == "" {
-		logf("no report_url= on the kernel command line")
-		return ExitError
-	}
-	var caPEM []byte
-	if caPath, _ := cmdline.Get("report_ca"); caPath != "" {
-		if caPEM, err = cfg.Root.ReadFile(caPath); err != nil {
-			logf("reading report_ca: %v", err)
-			return ExitError
-		}
-	}
-	sender, err := newSender(reportURL, caPEM, cfg.Retry, logf)
+	dest, err := newDestination(cfg, cmdline, logf)
 	if err != nil {
 		logf("%v", err)
 		return ExitError
@@ -98,7 +86,8 @@ func Run(ctx context.Context, cfg Config) int {
 			Injected:      p.Inject,
 		}
 	}
-	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, reportURL)
+	logf("Run %s with Profile %s v%s, reporting to %s", runID, ref.Name, ref.Version, dest)
+	screen := newProgressScreen(cfg.Console, runID, ref, start)
 
 	final := report.Final{Envelope: envelope(report.KindFinal), Warnings: []string{}}
 	// A Run whose started Report is lost still runs: its Verdict may yet reach
@@ -111,7 +100,7 @@ func Run(ctx context.Context, cfg Config) int {
 			Missed:          p.Heartbeat.Missed,
 		},
 	}
-	if err := sender.deliver(ctx, report.KindStarted, started); err != nil {
+	if err := dest.deliver(ctx, report.KindStarted, started); err != nil {
 		logf("delivering started Report: %v; continuing the Run", err)
 		final.Warnings = append(final.Warnings, fmt.Sprintf("started Report was not delivered: %v", err))
 	}
@@ -121,31 +110,37 @@ func Run(ctx context.Context, cfg Config) int {
 		final.Verdict = report.ABORT
 		final.AbortReason = profileErr.Error()
 	} else {
-		heartbeat := func(progress report.Progress) {
+		onProgress := func(progress report.Progress, heartbeat bool) {
+			tel := telemetry.Read(cfg.Root)
+			screen.show(progress, tel)
+			if !heartbeat {
+				return
+			}
 			hb := report.Heartbeat{
 				Envelope:  envelope(report.KindHeartbeat),
-				Telemetry: telemetry.Read(cfg.Root),
+				Telemetry: tel,
 				Progress:  progress,
 			}
 			// One attempt: the next Heartbeat supersedes a lost one.
-			if err := sender.send(ctx, hb); err != nil {
+			if err := dest.heartbeat(ctx, hb); err != nil {
 				logf("delivering Heartbeat: %v", err)
 			}
 		}
-		runTests(ctx, cfg.Root, p, &final, heartbeat, logf)
+		runTests(ctx, cfg.Root, p, &final, onProgress, logf)
 	}
 
 	final.Envelope = envelope(report.KindFinal)
 	final.ElapsedSeconds = time.Since(start).Seconds()
 	if ctx.Err() != nil && final.Verdict != report.ABORT {
-		final.Verdict, final.AbortReason = report.ABORT, operatorStopReason(ctx)
+		final.Verdict, final.AbortReason = report.ABORT, stopReason(ctx)
 	}
 	// An operator stop ends the Run, not its delivery or end-of-Run action.
 	ctx = context.WithoutCancel(ctx)
 	logf("Verdict %s", final.Verdict)
-	if err := sender.deliver(ctx, report.KindFinal, final); err != nil {
+	screen.verdict(final.Verdict, final.AbortReason)
+	if err := dest.deliver(ctx, report.KindFinal, final); err != nil {
 		logf("delivering final Report: %v; halting", err)
-		showHalt(cfg.Console, final.Verdict, runID, reportURL)
+		showHalt(cfg.Console, final.Verdict, runID, dest)
 		return ExitUndelivered
 	}
 
@@ -154,6 +149,37 @@ func Run(ctx context.Context, cfg Config) int {
 		return ExitError
 	}
 	return ExitDelivered
+}
+
+// destination is where a Run's Reports go: a Collector (report_url=) or the
+// USB Report partition.
+type destination interface {
+	// deliver stores a started or final Report, retrying as the destination
+	// allows; an error means it was not delivered.
+	deliver(ctx context.Context, kind report.Kind, msg any) error
+	// heartbeat makes one attempt to deliver a Heartbeat.
+	heartbeat(ctx context.Context, hb report.Heartbeat) error
+	// String describes the destination for the log and the halt screen.
+	String() string
+}
+
+// newDestination chooses where Reports go: the Collector at report_url= if it
+// is given, else the USB Report partition mounted at report_dir= (default
+// DefaultReportDir).
+func newDestination(cfg Config, cmdline sysroot.Cmdline, logf func(string, ...any)) (destination, error) {
+	reportURL, _ := cmdline.Get("report_url")
+	if reportURL == "" {
+		dir, _ := cmdline.Get("report_dir")
+		return newUSBWriter(cfg.Root, cmp.Or(dir, DefaultReportDir)), nil
+	}
+	var caPEM []byte
+	if caPath, _ := cmdline.Get("report_ca"); caPath != "" {
+		var err error
+		if caPEM, err = cfg.Root.ReadFile(caPath); err != nil {
+			return nil, fmt.Errorf("reading report_ca: %w", err)
+		}
+	}
+	return newSender(reportURL, caPEM, cfg.Retry, logf)
 }
 
 // endOfRun takes the end-of-Run action by running the command of the same name
@@ -166,61 +192,87 @@ func endOfRun(ctx context.Context, action profile.EndOfRun) error {
 	return nil
 }
 
-// runTests runs the Profile's tests and records the Verdict in final. While a
-// test runs, heartbeat is called every Heartbeat interval, and the machine's
-// temperatures are checked every thermal poll interval: a sensor at the
-// critical temperature stops the test and the Run is ABORT.
+// runTests runs the Profile's tests and records the Verdict in final: ABORT
+// if the Run was stopped (operator stop, critical temperature, a hung tool),
+// else FAIL if any test found a fault, else ABORT if any test could not
+// complete, else PASS. It calls onProgress as each test starts, and with
+// heartbeat true every Heartbeat interval while it runs. A test that hangs
+// ends the Run as ABORT (see testRunner).
 //
-// A test still running its planned duration plus the missed-Heartbeat timeout
-// is hung: Heartbeats stop, so the Collector times the Run out even if the
-// tool cannot be killed, and the tool is killed.
-func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, heartbeat func(report.Progress), logf func(string, ...any)) {
-	planned := p.CPU.Duration.Duration
-	limit := planned + p.Heartbeat.Timeout()
-	toolCtx, cancelTool := context.WithTimeout(ctx, limit)
-	defer cancelTool()
-	start := time.Now()
-	stopHeartbeats := startHeartbeats(toolCtx, p.Heartbeat.Interval.Duration, func() {
-		heartbeat(report.Progress{Test: "cpu", ElapsedSeconds: time.Since(start).Seconds(), PlannedSeconds: planned.Seconds()})
+// While tests run, the machine's temperatures and throttle flags are checked
+// every thermal poll interval (see watchThermal): a sensor at the critical
+// temperature stops the Run; thermal throttling below it adds a warning.
+func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *report.Final, onProgress func(progress report.Progress, heartbeat bool), logf func(string, ...any)) {
+	eccWatch := startECCWatch(root, logf)
+	// Cancelled, with the reason as its cause, when the Run must stop: an
+	// operator stop (ctx) or a critical temperature.
+	testsCtx, stopTests := context.WithCancelCause(ctx)
+	defer stopTests(nil)
+	stopThermal := watchThermal(testsCtx, root, p.Thermal, func(c criticalTemperature) {
+		logf("%v; stopping the Run", c)
+		stopTests(c)
 	})
-	var critical *criticalTemperature
-	stopThermal := watchThermal(toolCtx, root, p.Thermal, func(c criticalTemperature) {
-		critical = &c
-		cancelTool()
-	})
-	outcome, err := runWorkloads(toolCtx, p.CPU.Workloads, planned)
-	thermal := stopThermal()
-	stopHeartbeats()
-	if critical != nil {
-		logf("%v; stopped the CPU stage\n%s", critical, outcome.Output)
-		final.Verdict = report.ABORT
-		final.AbortReason = critical.Error()
-		return
+	tests := &testRunner{ctx: testsCtx, onProgress: onProgress, interval: p.Heartbeat.Interval.Duration, timeout: p.Heartbeat.Timeout(), logf: logf}
+	abort := func(reason string) {
+		if final.AbortReason == "" {
+			final.AbortReason = reason
+		}
 	}
+
+	planned := p.CPU.Duration.Duration
+	var outcome stressng.Outcome
+	err := tests.run("cpu", "stress-ng", planned, planned, func(ctx context.Context) (err error) {
+		outcome, err = runWorkloads(ctx, p.CPU.Workloads, planned)
+		return err
+	})
 	if err == nil && p.Inject {
 		// An Injected Run: treat one verification result as a mismatch, so the
 		// rest of the Run sees it exactly as it would a real one.
 		logf("Injected Run: treating one CPU verification result as a mismatch")
 		outcome.Mismatches++
 	}
+	if outcome.Mismatches > 0 {
+		logf("stress-ng reported %d verification mismatch(es)\n%s", outcome.Mismatches, outcome.Output)
+		final.Errors.VerificationMismatches += outcome.Mismatches
+	}
 	switch {
-	case ctx.Err() != nil:
-		logf("%s; stopped the CPU stage\n%s", operatorStopReason(ctx), outcome.Output)
-		final.Verdict = report.ABORT
-		final.AbortReason = operatorStopReason(ctx)
-		return
-	case err != nil && toolCtx.Err() != nil:
-		logf("stress-ng hung: still running %v after starting (planned %v); killed\n%s", limit, planned, outcome.Output)
-		final.Verdict = report.ABORT
-		final.AbortReason = fmt.Sprintf("CPU verification hung: stress-ng still running %v after starting (planned %v)", limit, planned)
+	case testsCtx.Err() != nil:
+		// Stopped; the reason is recorded below.
+	case tests.hung != nil:
+		abort("CPU verification " + tests.hung.Error())
 	case err != nil:
 		logf("%v\n%s", err, outcome.Output)
+		abort(fmt.Sprintf("CPU verification did not complete: %v", err))
+	}
+
+	if p.RAM != nil && tests.hung == nil && testsCtx.Err() == nil {
+		if err := verifyRAM(tests, root, *p.RAM, final); err != nil {
+			logf("%v", err)
+			switch {
+			case testsCtx.Err() != nil:
+			case tests.hung != nil:
+				abort("RAM verification " + tests.hung.Error())
+			default:
+				abort(fmt.Sprintf("RAM verification did not complete: %v", err))
+			}
+		}
+	}
+
+	thermal := stopThermal()
+	eccFailed := eccWatch.finish(p.ECC, final)
+
+	switch {
+	case testsCtx.Err() != nil:
 		final.Verdict = report.ABORT
-		final.AbortReason = fmt.Sprintf("CPU verification did not complete: %v", err)
-	case outcome.Mismatches > 0:
-		logf("stress-ng reported %d verification mismatch(es)\n%s", outcome.Mismatches, outcome.Output)
+		final.AbortReason = stopReason(testsCtx)
+	case tests.hung != nil:
+		// The Collector has already timed the Run out: it stays ABORT.
+		final.Verdict = report.ABORT
+	case final.Errors.VerificationMismatches > 0, eccFailed:
 		final.Verdict = report.FAIL
-		final.Errors.VerificationMismatches = outcome.Mismatches
+		final.AbortReason = ""
+	case final.AbortReason != "":
+		final.Verdict = report.ABORT
 	default:
 		final.Verdict = report.PASS
 	}
@@ -230,10 +282,12 @@ func runTests(ctx context.Context, root sysroot.Root, p profile.Profile, final *
 	}
 }
 
-// operatorStopReason is the abort_reason of a Run stopped by cancelling ctx.
-func operatorStopReason(ctx context.Context) string {
+// stopReason is the abort_reason of a Run whose tests were stopped by
+// cancelling ctx: a critical temperature, or else an operator stop.
+func stopReason(ctx context.Context) string {
 	cause := context.Cause(ctx)
-	if errors.Is(cause, ErrOperatorStop) {
+	var critical criticalTemperature
+	if errors.As(cause, &critical) || errors.Is(cause, ErrOperatorStop) {
 		return cause.Error()
 	}
 	return fmt.Sprintf("%v: %v", ErrOperatorStop, cause)
@@ -262,6 +316,44 @@ func runWorkloads(ctx context.Context, workloads []profile.Workload, duration ti
 		}
 	}
 	return total, nil
+}
+
+// testRunner runs a Run's test tools one at a time, reporting progress as
+// each starts and sending a Heartbeat every interval while it runs.
+//
+// A tool still running its limit plus the missed-Heartbeat timeout after it
+// started is hung: Heartbeats stop, so the Collector times the Run out even if
+// the tool cannot be killed, and the tool is killed. No further tool runs.
+type testRunner struct {
+	ctx        context.Context
+	onProgress func(progress report.Progress, heartbeat bool)
+	interval   time.Duration // between Heartbeats
+	timeout    time.Duration // the Profile's missed-Heartbeat timeout
+	logf       func(string, ...any)
+	// hung says which tool hung, once one has.
+	hung error
+}
+
+// run runs one tool as the given test. planned is how long the tool should
+// take (0 if unknown), reported in each Heartbeat; limit is how long it may
+// take before the hang timeout starts. It returns the tool's error.
+func (r *testRunner) run(test, tool string, planned, limit time.Duration, fn func(context.Context) error) error {
+	limit += r.timeout
+	toolCtx, cancel := context.WithTimeout(r.ctx, limit)
+	defer cancel()
+	start := time.Now()
+	progress := func() report.Progress {
+		return report.Progress{Test: test, ElapsedSeconds: time.Since(start).Seconds(), PlannedSeconds: planned.Seconds()}
+	}
+	r.onProgress(progress(), false)
+	stop := startHeartbeats(toolCtx, r.interval, func() { r.onProgress(progress(), true) })
+	err := fn(toolCtx)
+	stop()
+	if err != nil && r.ctx.Err() == nil && toolCtx.Err() != nil {
+		r.hung = fmt.Errorf("hung: %s still running %v after starting (planned %v)", tool, limit, planned)
+		r.logf("%v; killed", r.hung)
+	}
+	return err
 }
 
 // startHeartbeats calls beat every interval until ctx is done or the returned

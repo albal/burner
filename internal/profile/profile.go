@@ -31,8 +31,8 @@ const (
 	Halt     EndOfRun = "halt"
 )
 
-// Profile is a parsed, validated Profile. Later settings (RAM, workloads,
-// thresholds, safety) are added as further tables.
+// Profile is a parsed, validated Profile. Later settings (workloads, safety)
+// are added as further tables.
 type Profile struct {
 	Name      string    `toml:"name"`
 	Version   string    `toml:"version"`
@@ -40,9 +40,20 @@ type Profile struct {
 	Heartbeat Heartbeat `toml:"heartbeat"`
 	CPU       CPU       `toml:"cpu"`
 	Thermal   Thermal   `toml:"thermal"`
+	// RAM is the RAM verification stage; nil if the Profile has no [ram].
+	RAM *RAM `toml:"ram"`
+	ECC ECC  `toml:"ecc"`
 	// Inject makes the Run an Injected Run: the controller treats one
 	// verification result as a mismatch. Test-only.
 	Inject bool `toml:"inject"`
+}
+
+// ECC sets the Verdict rule for ECC memory errors counted during a Run. Any
+// uncorrected error is a FAIL whatever the threshold.
+type ECC struct {
+	// CorrectedThreshold is how many corrected errors a Run tolerates; more
+	// is a FAIL. Default 0.
+	CorrectedThreshold int `toml:"corrected_threshold"`
 }
 
 // Heartbeat sets how often a Run sends Heartbeats and how many a Collector may
@@ -94,6 +105,25 @@ type Thermal struct {
 // DefaultThermal is the Thermal setting of a Profile that leaves it out.
 var DefaultThermal = Thermal{CriticalCelsius: 95, PollInterval: Duration{time.Second}}
 
+// RAM sets the RAM verification stage: which tools test how much of the
+// machine's free RAM, and for how long. At least one tool must be set.
+type RAM struct {
+	// FreePercent is the share of free RAM (MemAvailable) each tool tests.
+	FreePercent int `toml:"free_percent"`
+	// Stressapptest is how long stressapptest runs; zero skips it.
+	Stressapptest Duration `toml:"stressapptest"`
+	// MemtesterLoops is how many loops memtester runs; zero skips it.
+	MemtesterLoops int `toml:"memtester_loops"`
+}
+
+// DefaultFreePercent is the share of free RAM tested when [ram] leaves out
+// free_percent. The rest is left to the kernel and the controller.
+const DefaultFreePercent = 90
+
+// MaxFreePercent bounds free_percent: testing all free RAM would leave
+// nothing for the kernel and the controller.
+const MaxFreePercent = 95
+
 // Duration is a time.Duration written in TOML as a Go duration string ("30s",
 // "10m", "8h").
 type Duration struct{ time.Duration }
@@ -129,6 +159,9 @@ func Parse(data []byte) (Profile, error) {
 			keys[i] = k.String()
 		}
 		return Profile{}, fmt.Errorf("invalid Profile: unknown setting(s) %s", strings.Join(keys, ", "))
+	}
+	if p.RAM != nil && !md.IsDefined("ram", "free_percent") {
+		p.RAM.FreePercent = DefaultFreePercent
 	}
 	if err := p.validate(); err != nil {
 		return Profile{}, fmt.Errorf("invalid Profile %q: %w", p.Name, err)
@@ -173,6 +206,23 @@ func (p Profile) validate() error {
 	for _, w := range p.CPU.Workloads {
 		if !slices.Contains(AllWorkloads, w) {
 			errs = append(errs, fmt.Errorf("cpu.workloads: unknown workload %q (known: %s)", w, joinWorkloads(AllWorkloads)))
+		}
+	}
+	if p.ECC.CorrectedThreshold < 0 {
+		errs = append(errs, errors.New("ecc.corrected_threshold must not be negative"))
+	}
+	if r := p.RAM; r != nil {
+		if r.FreePercent < 1 || r.FreePercent > MaxFreePercent {
+			errs = append(errs, fmt.Errorf("ram.free_percent must be from 1 to %d", MaxFreePercent))
+		}
+		if r.Stressapptest.Duration != 0 && r.Stressapptest.Duration < time.Second {
+			errs = append(errs, errors.New("ram.stressapptest must be at least 1s"))
+		}
+		if r.MemtesterLoops < 0 {
+			errs = append(errs, errors.New("ram.memtester_loops must not be negative"))
+		}
+		if r.Stressapptest.Duration == 0 && r.MemtesterLoops == 0 {
+			errs = append(errs, errors.New("[ram] must set stressapptest, memtester_loops or both"))
 		}
 	}
 	return errors.Join(errs...)
