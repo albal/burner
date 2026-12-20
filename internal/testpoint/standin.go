@@ -56,3 +56,8 @@ exit 1
 func StandInStressNGPassAfter(d time.Duration) string {
 	return fmt.Sprintf("sleep %.3f\n", d.Seconds()) + StandInStressNGPass()
 }
+
+// StandInStressNGHang imitates a stress-ng run that never finishes.
+func StandInStressNGHang() string {
+	return "exec sleep 3600\n"
+}

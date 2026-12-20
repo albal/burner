@@ -4,6 +4,13 @@
 // Layout on disk: <dir>/<run_id>/<seq>-<kind>.json, where seq (0001, 0002,
 // ...) is the order in which the Collector received that Run's Reports. Each
 // file holds the message exactly as the controller sent it.
+//
+// The Collector also gives a Run an ABORT Verdict when it misses Heartbeats:
+// if the Run's missed-Heartbeat timeout (from its started Report) passes with
+// no Report from it and no final Report has arrived, the Collector writes a
+// timeout record, <seq>-timeout.json, with verdict ABORT. Reports that arrive
+// later are still stored, but the Run's Verdict stays ABORT. Watches are held
+// in memory: a Collector restart forgets Runs in flight.
 package collector
 
 import (
@@ -15,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+	"time"
 
 	"github.com/albal/burner/internal/report"
 )
@@ -22,13 +30,41 @@ import (
 // maxReportBytes bounds a single Report message.
 const maxReportBytes = 4 << 20
 
+// defaultTimeout applies to a Run whose started Report gives no
+// missed-Heartbeat timeout: 3 missed Heartbeats at the default 30 s interval.
+const defaultTimeout = 90 * time.Second
+
 // runIDPattern restricts Run IDs to names that are safe as a directory.
 var runIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// KindTimeout names the record the Collector writes when it gives a Run an
+// ABORT Verdict for missing Heartbeats. Controllers never send it.
+const KindTimeout report.Kind = "timeout"
+
+// Timeout is the Collector's record of a Run that missed its Heartbeats.
+type Timeout struct {
+	report.Envelope
+	Verdict        report.Verdict `json:"verdict"`
+	Reason         string         `json:"reason"`
+	LastReportAt   time.Time      `json:"last_report_at"`
+	TimeoutSeconds float64        `json:"timeout_seconds"`
+}
 
 // Collector stores Reports under Dir.
 type Collector struct {
 	Dir string
-	mu  sync.Mutex
+
+	mu   sync.Mutex
+	runs map[string]*watch
+}
+
+// watch tracks one Run's Heartbeats.
+type watch struct {
+	timeout  time.Duration
+	profile  report.ProfileRef
+	last     time.Time
+	timer    *time.Timer
+	finished bool // final Report received or timed out
 }
 
 // Handler returns the Collector's HTTP API.
@@ -44,11 +80,15 @@ func (c *Collector) postReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "reading Report: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	var env report.Envelope
-	if err := json.Unmarshal(body, &env); err != nil {
+	var msg struct {
+		report.Envelope
+		Heartbeat *report.HeartbeatSettings `json:"heartbeat"`
+	}
+	if err := json.Unmarshal(body, &msg); err != nil {
 		http.Error(w, "Report is not valid JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	env := msg.Envelope
 	switch {
 	case env.SchemaVersion != report.SchemaVersion:
 		http.Error(w, fmt.Sprintf("unsupported schema_version %d (this Collector speaks %d)", env.SchemaVersion, report.SchemaVersion), http.StatusBadRequest)
@@ -60,18 +100,87 @@ func (c *Collector) postReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("unknown Report kind %q", env.Kind), http.StatusBadRequest)
 		return
 	}
-	if err := c.store(env, body); err != nil {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.store(env.RunID, env.Kind, body); err != nil {
 		http.Error(w, "storing Report: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	timeout := time.Duration(0)
+	if env.Kind == report.KindStarted {
+		timeout = defaultTimeout
+		if msg.Heartbeat != nil && msg.Heartbeat.TimeoutSeconds > 0 {
+			timeout = time.Duration(msg.Heartbeat.TimeoutSeconds * float64(time.Second))
+		}
+	}
+	c.observe(env, timeout)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// store writes one Report as the next file in its Run's directory.
-func (c *Collector) store(env report.Envelope, body []byte) error {
+// observe updates a Run's watch for a Report just received. timeout is
+// non-zero for a started Report, which arms the watch. c.mu must be held.
+func (c *Collector) observe(env report.Envelope, timeout time.Duration) {
+	if c.runs == nil {
+		c.runs = map[string]*watch{}
+	}
+	wt := c.runs[env.RunID]
+	if wt == nil {
+		if timeout == 0 {
+			return // no started Report seen: nothing to time out against
+		}
+		wt = &watch{}
+		c.runs[env.RunID] = wt
+	}
+	if wt.finished {
+		return
+	}
+	if timeout != 0 {
+		wt.timeout, wt.profile = timeout, env.Profile
+	}
+	wt.last = time.Now()
+	if wt.timer != nil {
+		wt.timer.Stop()
+	}
+	if env.Kind == report.KindFinal {
+		wt.finished = true
+		return
+	}
+	runID := env.RunID
+	wt.timer = time.AfterFunc(wt.timeout, func() { c.expire(runID, wt) })
+}
+
+// expire gives a Run that missed its Heartbeats an ABORT Verdict.
+func (c *Collector) expire(runID string, wt *watch) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	runDir := filepath.Join(c.Dir, env.RunID)
+	if wt.finished || time.Since(wt.last) < wt.timeout {
+		return // a Report arrived as the timer fired
+	}
+	wt.finished = true
+	rec := Timeout{
+		Envelope: report.Envelope{
+			SchemaVersion: report.SchemaVersion,
+			Kind:          KindTimeout,
+			RunID:         runID,
+			SentAt:        time.Now().UTC(),
+			Profile:       wt.profile,
+		},
+		Verdict:        report.ABORT,
+		Reason:         fmt.Sprintf("no Report for %v (missed-Heartbeat timeout) and no final Report", wt.timeout),
+		LastReportAt:   wt.last.UTC(),
+		TimeoutSeconds: wt.timeout.Seconds(),
+	}
+	body, _ := json.Marshal(rec)
+	if err := c.store(runID, KindTimeout, body); err != nil {
+		fmt.Fprintf(os.Stderr, "burner-collector: recording ABORT for Run %s: %v\n", runID, err)
+	}
+}
+
+// store writes one Report as the next file in its Run's directory. c.mu must
+// be held.
+func (c *Collector) store(runID string, kind report.Kind, body []byte) error {
+	runDir := filepath.Join(c.Dir, runID)
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return err
 	}
@@ -79,7 +188,7 @@ func (c *Collector) store(env report.Envelope, body []byte) error {
 	if err != nil {
 		return err
 	}
-	name := fmt.Sprintf("%04d-%s.json", len(existing)+1, env.Kind)
+	name := fmt.Sprintf("%04d-%s.json", len(existing)+1, kind)
 	tmp := filepath.Join(runDir, "."+name+".tmp")
 	if err := os.WriteFile(tmp, body, 0o644); err != nil {
 		return err

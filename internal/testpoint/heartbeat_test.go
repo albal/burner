@@ -170,3 +170,50 @@ func firstHeartbeat(t *testing.T, reports []Report) Report {
 	t.Fatalf("no Heartbeat among Reports %v", kinds(reports))
 	return Report{}
 }
+
+func TestControllerKilledMidRunEndsAsABORTAtCollector(t *testing.T) {
+	collector := StartCollector(t)
+	machine := intelMachine(t, collector)
+	machine.InstallTool("stress-ng", StandInStressNGHang())
+
+	controller := machine.StartController()
+	runID := collector.WaitForReport(t, "heartbeat", 10*time.Second).RunID
+	controller.Kill()
+
+	verdict := collector.WaitForReport(t, "timeout", 10*testHeartbeatTimeout)
+	if verdict.RunID != runID {
+		t.Fatalf("timeout recorded for Run %q, want the killed Run %q", verdict.RunID, runID)
+	}
+	if verdict.Verdict != "ABORT" {
+		t.Errorf("Collector recorded Verdict %q for the killed Run, want ABORT", verdict.Verdict)
+	}
+	reports := collector.OnlyRun(t)
+	if k := kinds(reports); k[len(k)-1] != "timeout" {
+		t.Errorf("Report kinds %v, want the Collector's timeout record last", k)
+	}
+	for _, r := range reports {
+		if r.Kind == "final" {
+			t.Errorf("killed Run has a final Report: %s", r.File)
+		}
+	}
+}
+
+func TestCollectorDoesNotTimeOutARunThatKeepsHeartbeating(t *testing.T) {
+	collector := StartCollector(t)
+	machine := intelMachine(t, collector)
+	// The tool runs for several missed-Heartbeat timeouts.
+	machine.InstallTool("stress-ng", StandInStressNGPassAfter(3*testHeartbeatTimeout))
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+	time.Sleep(2 * testHeartbeatTimeout) // let any wrongly armed timeout fire
+
+	reports := collector.OnlyRun(t)
+	if k := kinds(reports); k[len(k)-1] != "final" {
+		t.Fatalf("Report kinds %v, want final last and no timeout", k)
+	}
+	if got := reports[len(reports)-1].Verdict; got != "PASS" {
+		t.Errorf("final Verdict %q, want PASS", got)
+	}
+}

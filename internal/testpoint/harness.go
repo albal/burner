@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -182,6 +183,27 @@ func (c *Collector) OnlyRun(t *testing.T) []Report {
 	return nil
 }
 
+// WaitForReport waits until the Collector has stored a Report of the given
+// kind (from any Run) and returns the first one, failing the test after
+// timeout.
+func (c *Collector) WaitForReport(t *testing.T, kind string, timeout time.Duration) Report {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, reports := range c.Runs(t) {
+			for _, r := range reports {
+				if r.Kind == kind {
+					return r
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Collector stored no %q Report within %v; Runs: %v", kind, timeout, c.Runs(t))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // Machine is a fake machine: a directory standing in for the system-files root
 // (/proc, /sys, ...) and a directory of stand-in tools that is put first on
 // the controller's PATH.
@@ -251,6 +273,43 @@ func (m *Machine) controllerCmd(ctx context.Context) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, controllerBin, args...)
 	cmd.Env = append(os.Environ(), "PATH="+m.Bin+string(os.PathListSeparator)+"/usr/bin:/bin")
 	return cmd
+}
+
+// RunningController is a controller process started by StartController.
+type RunningController struct {
+	cmd *exec.Cmd
+	out *bytes.Buffer
+}
+
+// StartController starts the controller against the fake machine without
+// waiting for it. It is killed when the test ends.
+func (m *Machine) StartController() *RunningController {
+	m.t.Helper()
+	cmd := m.controllerCmd(context.Background())
+	// Own process group, so Kill also takes the controller's stand-in tools.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		m.t.Fatalf("starting controller: %v", err)
+	}
+	rc := &RunningController{cmd: cmd, out: out}
+	m.t.Cleanup(func() {
+		rc.Kill()
+		if m.t.Failed() {
+			m.t.Logf("controller output:\n%s", out.String())
+		}
+	})
+	return rc
+}
+
+// Kill kills the controller as a crash or power loss would: no chance to
+// send another Report.
+func (rc *RunningController) Kill() {
+	if rc.cmd.ProcessState == nil {
+		syscall.Kill(-rc.cmd.Process.Pid, syscall.SIGKILL)
+		rc.cmd.Wait()
+	}
 }
 
 // Result is how the controller process ended.
