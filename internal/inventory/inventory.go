@@ -42,6 +42,7 @@ func Read(root sysroot.Root) report.Inventory {
 			}
 		}
 	}
+	inv.SPD = readSPDs(root)
 	return inv
 }
 

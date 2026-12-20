@@ -18,6 +18,24 @@ func (r Root) ReadFile(path string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(string(r), filepath.FromSlash(path)))
 }
 
+// Glob returns the machine paths (e.g. "/sys/bus/i2c/devices/0-0050")
+// matching a filepath.Match pattern given as a machine path, in lexical order.
+func (r Root) Glob(pattern string) ([]string, error) {
+	matches, err := filepath.Glob(filepath.Join(string(r), filepath.FromSlash(pattern)))
+	if err != nil {
+		return nil, err
+	}
+	prefix := filepath.Clean(string(r))
+	for i, m := range matches {
+		rel, err := filepath.Rel(prefix, m)
+		if err != nil {
+			return nil, err
+		}
+		matches[i] = "/" + filepath.ToSlash(rel)
+	}
+	return matches, nil
+}
+
 // Cmdline reads and parses the kernel command line from /proc/cmdline.
 func (r Root) Cmdline() (Cmdline, error) {
 	data, err := r.ReadFile("/proc/cmdline")

@@ -1,6 +1,9 @@
 package testpoint
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestEveryReportIdentifiesTheMachineBySMBIOSUUIDAndSerial(t *testing.T) {
 	collector := StartCollector(t)
@@ -131,4 +134,56 @@ func TestInventoryWithoutSMBIOSTableIsAbsentNotGuessed(t *testing.T) {
 	assertJSON(t, reports[0], "inventory", map[string]any{
 		"bios": map[string]any{"version": "1.0.3"},
 	})
+}
+
+func TestCorruptSPDIsFlaggedWithoutChangingTheVerdict(t *testing.T) {
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=" + collector.URL)
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+	machine.AddSPD("0-0050", "ee1004", SPDDDR4([4]byte{0x40, 0xD3, 0xA1, 0xF2}, "M393A2K43CB2-CTD"))
+	corrupt := SPDDDR4([4]byte{0x2C, 0x9F, 0x11, 0xE0}, "MTA36ASF8G72PZ-2G9E1")
+	corrupt[18] ^= 0x01 // a bit flip in the base configuration block
+	machine.AddSPD("0-0051", "ee1004", corrupt)
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+
+	reports := collector.OnlyRun(t)
+	assertKinds(t, reports, "started", "final")
+	assertJSON(t, reports[0], "inventory.spd", []any{
+		map[string]any{"device": "0-0050", "memory_type": "DDR4", "serial": "40D3A1F2", "part_number": "M393A2K43CB2-CTD", "checksum_ok": true},
+		map[string]any{"device": "0-0051", "memory_type": "DDR4", "serial": "2C9F11E0", "part_number": "MTA36ASF8G72PZ-2G9E1", "checksum_ok": false},
+	})
+	if got := reports[1].Verdict; got != "PASS" {
+		t.Errorf("final Verdict %q, want PASS: a corrupt SPD alone does not change the Verdict", got)
+	}
+}
+
+func TestUnreadableSPDIsReportedAbsent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a mode-0 file, so the EEPROM cannot be made unreadable")
+	}
+	collector := StartCollector(t)
+	machine := NewMachine(t)
+	machine.SetCmdline("report_url=" + collector.URL)
+	machine.InstallTool("stress-ng", StandInStressNGPass())
+	machine.AddSPD("0-0050", "ee1004", nil) // driver bound but the EEPROM did not read
+
+	if res := machine.RunController(runTimeout); res.ExitCode != 0 {
+		t.Fatalf("controller exit code %d, want 0; output:\n%s", res.ExitCode, res.Output)
+	}
+
+	reports := collector.OnlyRun(t)
+	assertJSON(t, reports[0], "inventory.spd", []any{
+		map[string]any{"device": "0-0050"},
+	})
+}
+
+func TestSPDFixtureCRCMatchesTheJEDECCheckValue(t *testing.T) {
+	// JEDEC SPD uses CRC-16/XMODEM, whose standard check value is 0x31C3.
+	if got := spdCRC([]byte("123456789")); got != 0x31C3 {
+		t.Fatalf("spdCRC(\"123456789\") = %#04x, want 0x31c3", got)
+	}
 }

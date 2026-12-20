@@ -69,6 +69,20 @@ type Inventory struct {
 	BIOS  *BIOS  `json:"bios,omitempty"`
 	CPUs  []CPU  `json:"cpus,omitempty"`  // SMBIOS type 4, one per socket
 	DIMMs []DIMM `json:"dimms,omitempty"` // SMBIOS type 17, one per slot
+	SPD   []SPD  `json:"spd,omitempty"`   // one per SPD EEPROM found on the SMBus
+}
+
+// SPD is one memory module's Serial Presence Detect EEPROM. Its serial
+// number matches the module's SMBIOS DIMM serial on most firmware.
+type SPD struct {
+	Device     string `json:"device"` // I2C device, e.g. "0-0050"
+	MemoryType string `json:"memory_type,omitempty"`
+	Serial     string `json:"serial,omitempty"`
+	PartNumber string `json:"part_number,omitempty"`
+	// ChecksumOK is false if the EEPROM's CRC does not match its contents:
+	// a corrupt SPD. It is a flag in the Report and does not on its own
+	// change the Verdict. Absent if the checksum could not be checked.
+	ChecksumOK *bool `json:"checksum_ok,omitempty"`
 }
 
 // Board is the baseboard (SMBIOS type 2).
