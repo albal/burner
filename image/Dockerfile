@@ -10,7 +10,7 @@ RUN rm -f /etc/apt/sources.list.d/* \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       shim-signed grub-efi-amd64-signed linux-image-amd64 \
       stress-ng stressapptest memtester busybox-static kmod \
-      xorriso mtools dosfstools cpio zstd \
+      xorriso mtools dosfstools fdisk cpio zstd \
  && rm -rf /var/lib/apt/lists/*
 
 COPY . /src/image
