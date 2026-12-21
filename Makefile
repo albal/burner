@@ -2,12 +2,21 @@
 #   make test      run all tests natively (go vet + go test ./...)
 #   make build     build the controller and reference Collector as static
 #                  linux/amd64 binaries into dist/linux-amd64/
+#   make iso       build the Stage B USB/CD image dist/burner-<ver>.iso in a
+#                  container (CONTAINER=docker or podman)
+#   make test-qemu boot the ISO in QEMU/OVMF with Secure Boot (test point 2)
 
 GO        ?= go
 DIST      := dist/linux-amd64
 GOFLAGS_B := -trimpath -ldflags='-s -w -buildid='
 
-.PHONY: all test vet build clean
+VERSION   ?= $(shell git describe --tags --always --dirty)
+CONTAINER ?= docker
+# Every file in the image gets this timestamp: the last commit's.
+SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct)
+ISO       := dist/burner-$(VERSION).iso
+
+.PHONY: all test vet build clean iso test-qemu
 
 all: test build
 
@@ -22,6 +31,18 @@ vet:
 build:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GOFLAGS_B) -o $(DIST)/burner ./cmd/burner
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(GOFLAGS_B) -o $(DIST)/burner-collector ./cmd/burner-collector
+
+iso: build
+	$(CONTAINER) build -t burner-image-builder image
+	$(CONTAINER) run --rm --user $$(id -u):$$(id -g) \
+		-e VERSION=$(VERSION) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-v $(CURDIR)/$(DIST):/in:ro -v $(CURDIR)/dist:/out \
+		burner-image-builder
+
+# Test point 2: needs qemu-system-x86_64, OVMF, xorriso and mtools; KVM makes
+# it fast.
+test-qemu: iso
+	BURNER_ISO=$(CURDIR)/$(ISO) $(GO) test -count=1 -v -timeout 90m -run QEMU ./internal/testpoint
 
 clean:
 	rm -rf dist

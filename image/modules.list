@@ -1,0 +1,39 @@
+# Kernel modules copied into the Stage B initramfs, as paths (or directories)
+# under /lib/modules/<version>/kernel. Their dependencies are added by
+# build.sh. The init loads what the hardware needs by modalias and the
+# telemetry modules by name (see init).
+
+# USB stick: host controllers, mass storage, disks, the FAT Report partition.
+drivers/usb/common
+drivers/usb/core
+drivers/usb/host
+drivers/usb/storage
+drivers/scsi/sd_mod.ko.xz
+drivers/scsi/sr_mod.ko.xz
+drivers/cdrom
+drivers/ata
+fs/fat
+fs/nls/nls_ascii.ko.xz
+fs/nls/nls_cp437.ko.xz
+fs/nls/nls_iso8859-1.ko.xz
+fs/nls/nls_utf8.ko.xz
+
+# Network to a Collector or a PXE-served Profile.
+drivers/net/ethernet
+drivers/net/usb
+drivers/net/phy
+drivers/net/mdio
+drivers/net/pcs
+drivers/net/mii.ko.xz
+drivers/net/virtio_net.ko.xz
+drivers/net/net_failover.ko.xz
+drivers/virtio
+
+# Telemetry, inventory and ECC (docs/research/).
+arch/x86/kernel/msr.ko.xz
+arch/x86/kernel/cpuid.ko.xz
+drivers/hwmon
+drivers/edac
+drivers/i2c
+drivers/misc/eeprom
+drivers/acpi/battery.ko.xz
