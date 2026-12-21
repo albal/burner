@@ -1,19 +1,37 @@
-# Specification: Multi-Media Bootable CPU & Memory Diagnostic Suite (PXE / USB / CD-ROM) called Burner by TSEW
+# Specification: Burner by TSEW — Bootable CPU & Memory Diagnostic Suite (PXE / USB / CD-ROM)
 
-**Document Version:** 1.0
+**Document Version:** 2.0
 
 **Target Domain:** Pre-boot hardware verification for PCs, workstations, and servers (repair shops, refurbishers, QA labs, and stability engineers)
+
+**Primary v1 user:** Unattended PXE production lanes. Technician (USB/bench) use is supported but secondary.
+
+Capitalised domain terms (Stage, Run, Pass, Verdict, Profile, Report, Heartbeat, Collector, Injected Run) are defined in [`GLOSSARY.md`](./GLOSSARY.md). Architectural decisions are recorded in [`docs/adr/`](./docs/adr/).
 
 ---
 
 ## 1. Scope & Design Goals
 
-Build a single, reproducible diagnostic image capable of booting from **PXE**, **USB**, and **CD-ROM/DVD** to run **deterministic RAM fault tests** and **multi-core CPU stress/compute verification** without requiring an installed host OS.
+Build a single, reproducible diagnostic image capable of booting from **PXE**, **USB**, and **CD-ROM/DVD** to run **deterministic RAM fault tests** and **multi-core CPU stress/compute verification** without requiring an installed host OS, and to deliver a machine-readable **Report** with a single **Verdict** per **Run**.
 
-### Non-Goals / Explicit Limitations
+Burner assembles proven, open-source test engines; its own code is the controller, the Profiles and the Report ([ADR-0001](./docs/adr/0001-assemble-proven-engines.md)).
 
-* **Deep GPU stress testing** is out of scope for the core pre-boot image (vendor driver stacks and power-state scaling require OS-level benches).
-* **Legacy 16-bit DOS-only hardware** is not a primary target; focus on UEFI x86-64 (with optional legacy BIOS/CSM compatibility where practical) and ARM64 UEFI where supported.
+### v1 Scope
+
+* **UEFI x86-64 only.**
+
+### Non-Goals / Explicit Limitations (v1)
+
+* **ARM64 UEFI** — later. Memtest86+ does not support ARM64; the only alternative is proprietary.
+* **Legacy BIOS/CSM** — later.
+* **Deep GPU stress testing** — out of scope (vendor driver stacks and power-state scaling require OS-level benches).
+* **Interactive TUI/GUI** — later. v1 technicians get a boot menu and a read-only progress screen.
+* **Collector dashboard or database** — out of scope; Burner defines the Collector contract and ships a minimal reference Collector only.
+* **Syslog / TFTP report upload** — dropped; HTTP only.
+
+### Licensing
+
+Burner is open source under **GPL-2.0-or-later**. Every release offers corresponding source for all bundled GPL components (Linux, Memtest86+, BusyBox, etc.).
 
 ---
 
@@ -21,92 +39,141 @@ Build a single, reproducible diagnostic image capable of booting from **PXE**, *
 
 ### 2.1 Supported Boot Transports
 
-* **PXE (Network):** DHCP + TFTP (and optional HTTP/iPXE) serving a signed Network Bootstrap Program (NBP), kernel/initramfs, and config profiles.
-* **USB Mass Storage:** GPT/FAT32 EFI System Partition (ESP) for UEFI boot, with optional hybrid MBR/ISO layout for legacy BIOS targets.
-* **CD-ROM / Optical:** ISO-9660 with El Torito boot catalog supporting UEFI and (if needed) BIOS emulation.
+* **PXE (Network):** DHCP + TFTP (and optional HTTP/iPXE) serving the signed boot chain, kernel/initramfs, and Profiles.
+* **USB Mass Storage:** GPT/FAT32 EFI System Partition (ESP), plus a writable partition for Reports.
+* **CD-ROM / Optical:** ISO-9660 with El Torito boot catalog (UEFI).
 
-### 2.2 Firmware & Security
+### 2.2 Firmware & Secure Boot
 
-* Support **UEFI x86-64** (and **ARM64 UEFI/ACPI** as a secondary target).
-* Support **Secure Boot** via shim/signed EFI binaries; provide a documented fallback path for unsigned custom builds.
-* Expose kernel/bootloader parameters for headless/serial consoles (`console=ttyS0`, `earlycon`) and automated flags (`nosmp`, `nospdcrc`, `autotest`, `duration=`).
+* **Stage B** boots under Secure Boot using **Debian's Microsoft-signed shim, GRUB and kernel** with a Burner-built initramfs ([ADR-0003](./docs/adr/0003-debian-signed-boot-chain-for-stage-b.md)). Burner signs nothing itself.
+* **Stage A** (unsigned upstream Memtest86+) **requires Secure Boot disabled**; the boot menu says so.
+* Under Secure Boot, kernel lockdown blocks raw MSR access: throttle flags are reported as **unknown**, never guessed. Temperatures via hwmon remain available.
+
+### 2.3 Kernel Command-Line Parameters (Stage B)
+
+| Parameter       | Purpose                                                                 |
+| --------------- | ----------------------------------------------------------------------- |
+| `profile=`      | Name of the Profile to run (built-in or served over PXE).               |
+| `report_url=`   | Collector base URL. Absent → Reports go to the USB Report partition only. |
+| `report_ca=`    | Optional CA certificate path/URL; enables HTTPS to the Collector.       |
+| `report_dir=`   | Where the USB Report partition is mounted (default `/mnt/burner-reports`); used only without `report_url=`. See [docs/usb-reports.md](./docs/usb-reports.md). |
+| `console=`, `earlycon` | Headless / serial consoles.                                      |
+
+The PRD v1 ad-hoc flags (`autotest`, `duration=`, `nosmp`, `nospdcrc`) are replaced by Profile settings.
 
 ---
 
-## 3. System Architecture (Dual-Stage Recommended)
+## 3. System Architecture (Two Stages)
 
-Because bare-metal RAM testers and multi-threaded CPU/SIMD stress engines have conflicting memory-map needs, use a **boot menu** that loads one of two payloads:
+A **boot menu** loads exactly one **Stage** per boot:
 
-1. **Stage A — Bare-Metal Memory Engine (Memtest86+-class):**
-* Runs directly on hardware with minimal firmware interference to map physical address ranges, SPD/SMBus metadata, and NUMA nodes.
+1. **Stage A — Bare-Metal Memory Engine:** upstream **Memtest86+**, unmodified, pinned version. Technician use only: results are on-screen and are not exported.
+2. **Stage B — Live Linux Diagnostic Environment:** Debian-based kernel + Burner initramfs, loaded entirely into RAM. Runs CPU verification, **RAM verification from Linux**, telemetry, and Report delivery. This is the only Stage used on the unattended line ([ADR-0002](./docs/adr/0002-unattended-ram-testing-in-stage-b.md)); it cannot test the memory the kernel itself occupies (~1–2% of RAM).
 
+### 3.1 Controller
 
-2. **Stage B — Minimal Live Linux Diagnostic Initramfs (BusyBox/Alpine-class):**
-* Loads into RAM (supports PXE/USB/CD-ROM without needing a writable disk) to run multi-core CPU compute/math tests, telemetry polling, and log export.
-
-
+Burner's controller is a **single static Go binary** in the Stage B initramfs. It reads the Profile, orchestrates the test tools, polls telemetry, applies Verdict rules, and delivers Reports.
 
 ---
 
 ## 4. Functional Requirements
 
-### 4.1 Memory Diagnostic Engine
+### 4.1 Memory Verification
 
-* **Algorithms:** Moving inversions, walking ones/zeros, modulo/stride patterns, bus/burst stress, bit-fade checks, and optional/configurable Rowhammer-style tests.
-* **Topology & Addressing:**
-* Multi-core / parallel NUMA-aware execution (with options for sequential, round-robin, and single-core pinning).
-* Explicit handling/reporting of hybrid cores (P-cores/E-cores) and SMT siblings.
-* Address-range filtering and ECC/EDAC error counter reporting where exposed.
+* **Stage A:** Memtest86+ algorithms as shipped (moving inversions, walking ones/zeros, modulo/stride, bit-fade, etc.).
+* **Stage B:** Linux-side memory verification (e.g. `stressapptest`, `memtester`) over as much free RAM as the Profile requests, contributing to the single Run Verdict.
+* ECC/EDAC corrected and uncorrected error counters reported where exposed.
+* SPD: read and validate checksums where accessible; flag corrupt SPD without masking RAM faults.
 
+### 4.2 CPU Stress & Verification
 
-* **SPD / Metadata:** Read and validate SPD CRC/checksums where accessible; flag corrupt SPD without silently masking RAM faults.
+* **Engines:** `stress-ng --verify` and `stressapptest` (no tools whose licences restrict redistribution).
+* **Workloads:** integer/ALU and cache-coherency; FP/SIMD (SSE/AVX/AVX2/AVX-512) with result verification to detect silent math corruption; mixed CPU + cache + memory-controller load.
+* **Telemetry:** core/package temperature, frequency, and throttle flags (where not blocked by lockdown) at the Profile's polling interval.
 
-### 4.2 CPU Stress & Verification Engine
+### 4.3 Profiles
 
-* **Workloads:**
-* Integer/ALU throughput and cache-coherency tests.
-* Floating-point / SIMD vector stress (SSE/AVX/AVX2/AVX-512 or NEON/SVE) with deterministic checksum/residue verification (detecting silent math corruption, not just heat).
-* Mixed CPU + L2/L3 + memory-controller load profiles.
+* A **Profile** is a named, versioned **TOML** file in Git defining tests, durations, abort thresholds, Verdict rules, heartbeat settings, end-of-Run action, and safety behaviour.
+* Built into the image; a PXE server may serve its own.
+* **Built-in Profiles:**
 
+| Profile    | Approx. duration | Purpose                                  |
+| ---------- | ---------------- | ---------------------------------------- |
+| `quick`    | ~10 min          | Fast CPU + RAM screen                    |
+| `standard` | ~1 h             | Default lane check                       |
+| `burn-in`  | 8 h+             | Extended stability                       |
+| `inject`   | short            | Test-only; produces an **Injected Run**  |
 
-* **Thermals & Throttling:**
-* Poll core/package temperatures, frequency/MHz, and thermal/power limit throttling flags at configurable intervals (e.g., 1–5 s).
-* Configurable abort thresholds (e.g., emergency stop on critical TJMax).
+### 4.4 Verdict Rules
 
+| Condition                                                                 | Verdict                  |
+| ------------------------------------------------------------------------- | ------------------------ |
+| Any verification mismatch (CPU or RAM) or any uncorrected memory error    | `FAIL`                   |
+| Corrected ECC errors above the Profile threshold (**default 0**)          | `FAIL`                   |
+| Thermal throttling without reaching the critical threshold                | `PASS` with warning      |
+| Critical temperature, operator stop, or power/network loss mid-Run        | `ABORT`                  |
+| Kernel panic / hang (no `final` Report)                                   | `ABORT`, set by the Collector on Heartbeat timeout |
 
+### 4.5 Safety
 
-### 4.3 Automation, UI & Reporting
+* On the unattended line, safety is a **Profile rule**, not a prompt.
+* If the hardware inventory identifies a **laptop** (SMBIOS chassis type or battery present), heavy profiles (e.g. AVX) automatically use a **stepped ramp-up**; a Profile may disable this or instead `ABORT`.
+* Technician Profiles also display an on-screen warning.
 
-* **Modes:** Interactive TUI/GUI for technicians + unattended/scripted mode for PXE/production lanes.
-* **Exit Criteria:** Clear `PASS` / `FAIL` / `ABORT` status with error counts, first-failing physical/virtual address (when available), and elapsed runtime.
-* **Artifact Export:**
-* Save structured logs (`JSON` + human-readable `.txt`/`.html` summary) to a designated USB partition, or upload via HTTP/syslog/TFTP over PXE.
-* Include SMBIOS/DMI hardware inventory (board, BIOS version, CPU ID, DIMM slots/serials where readable).
+### 4.6 Error Injection
 
-
-
----
-
-## 5. Non-Functional Requirements
-
-* **Determinism & Reproducibility:** Pin exact tool versions, kernel config, and checksums (`SHA-256`) per release tag.
-* **Footprint:** Keep Stage A small enough for legacy TFTP limits; keep Stage B lean enough to leave ample free RAM for cache/controller tests.
-* **Safety:** Warn before running sustained max-power/AVX profiles on laptops, unverified VRMs, or thermal-paste-dry units; support stepped ramp-up profiles.
-
----
-
-## 6. Build, Test & Release Pipeline
-
-1. **Source & Config Control:** Store bootloader menus, PXE templates, initramfs scripts, and test profiles in Git.
-2. **Artifact Generation:** Produce `diag-suite-<ver>.iso` (hybrid USB/CD) and `pxe-bundle-<ver>.tar.gz` (EFI NBP, kernel, initramfs, Stage A binary, sample `pxelinux.cfg`/iPXE script).
-3. **Hardware Matrix Validation:** Smoke-test on at least one Intel, one AMD, and (if targeted) one ARM64 UEFI system across all three boot transports, verifying log export and error-injection reporting.
+* A Profile `inject=` setting makes the controller treat one verification result as a mismatch, exercising the full detection → `FAIL` → Report path.
+* Reports from such Runs carry `injected: true`.
 
 ---
 
-## 7. Acceptance Criteria (Definition of Done)
+## 5. Reporting & Collector
 
-* Boots cleanly from **PXE**, **USB**, and **CD-ROM** on a UEFI x86-64 test target without manual patching.
-* Completes at least 1 full RAM pass and 1 timed CPU stress profile, returning a non-zero exit/fail state on injected/simulated errors.
-* Writes a timestamped hardware + result report containing DMI/CPU/RAM summary and pass/fail counters.
+### 5.1 Report Messages
 
-If you're targeting a specific fleet (e.g., air-gapped PXE lab, legacy BIOS machines, or automated JSON ingestion into an asset DB), share those constraints and I can tighten the PXE/config and schema sections.
+Each Run has a unique **Run ID** and is tied to the machine by **SMBIOS system UUID + serial**. Reports are versioned JSON (`schema_version` from day one) and sent as:
+
+1. **`started`** — at boot, with the full hardware inventory (SMBIOS/DMI: board, BIOS version, CPU ID, DIMM slots/serials where readable) and the Profile name/version.
+2. **Heartbeat** — every **30 s** (Profile-configurable), with telemetry and progress.
+3. **`final`** — Verdict, error counts, first failing address where available, elapsed time, warnings.
+
+The Collector gives a Run an `ABORT` Verdict after **3 missed Heartbeats**.
+
+### 5.2 Delivery
+
+* **PXE:** HTTP POST to `report_url`. Plain HTTP by default on the lane's own network; HTTPS when `report_ca=` is given.
+* **USB:** JSON + human-readable summary written to the USB Report partition ([docs/usb-reports.md](./docs/usb-reports.md)).
+* **Delivery failure:** retry with backoff for **10 minutes**, then halt with a full-screen, colour-coded Verdict and Run ID. (The Collector will already have timed the Run out as `ABORT`.)
+
+### 5.3 End-of-Run Action
+
+Set by the Profile: `poweroff` (**default**), `reboot`, or `halt` (show Verdict).
+
+### 5.4 Collector Contract
+
+Burner documents the Collector HTTP endpoints and JSON schema, and ships a **minimal reference Collector** that writes Reports to disk. It is used by the hardware matrix and as an integration example. The Collector must sit on the lane's own network.
+
+---
+
+## 6. Non-Functional Requirements
+
+* **Reproducibility:** Stage B built in a container from a pinned **snapshot.debian.org** date; pinned Memtest86+ release; pinned tool versions. Byte-for-byte reproducibility is a goal, not a v1 gate.
+* **Footprint:** Stage B lean enough to leave ample free RAM for memory and cache/controller tests.
+
+---
+
+## 7. Build, Test & Release Pipeline
+
+1. **Source & Config Control:** Bootloader menus, PXE templates, initramfs build, controller source, and Profiles in Git.
+2. **Artifacts per release:** `burner-<ver>.iso` (USB/CD), `burner-pxe-<ver>.tar.gz` (signed boot chain, kernel, initramfs, Stage A binary, sample iPXE/GRUB config), and `SHA256SUMS`, plus corresponding GPL source.
+3. **Hardware Matrix Validation:** At least one Intel and one AMD UEFI x86-64 system across all three boot transports, using the reference Collector, verifying Report delivery and the `inject` Profile.
+
+---
+
+## 8. Acceptance Criteria (Definition of Done)
+
+* Boots cleanly from **PXE**, **USB**, and **CD-ROM** on a UEFI x86-64 test target without manual patching, with Secure Boot on (Stage B) and off (Stage A).
+* A `quick` Run completes at least 1 full RAM Pass and 1 timed CPU stress profile and delivers `started`, Heartbeat and `final` Reports to the reference Collector.
+* An `inject` Run yields a `FAIL` Verdict with `injected: true`.
+* A Run killed mid-way is marked `ABORT` by the reference Collector after Heartbeat timeout.
+* Reports contain the DMI/CPU/RAM inventory, counters, and Verdict.

@@ -1,0 +1,22 @@
+# inject: test-only. A short Run that deliberately treats one verification
+# result as a mismatch, to prove the detection -> FAIL -> Report path works.
+# Its Verdict is FAIL and its Reports carry injected: true.
+name = "inject"
+version = "3"
+end_of_run = "poweroff"
+inject = true
+
+[heartbeat]
+interval = "30s"
+missed = 3
+
+[cpu]
+duration = "1m"
+workloads = ["integer", "cache", "fp-simd", "mixed"]
+
+[thermal]
+critical_celsius = 95
+poll_interval = "1s"
+
+[laptop]
+heavy_workloads = "ramp-up"
