@@ -1,9 +1,10 @@
 #!/bin/sh
-# Builds the Stage B hybrid USB/CD ISO inside the builder container.
+# Builds the Stage B hybrid USB/CD ISO and the raw USB/disk image inside the
+# builder container.
 #   in:  /in/burner           the static controller binary
 #        $VERSION             release version, for the file name
 #        $SOURCE_DATE_EPOCH   timestamp for every file (reproducibility goal)
-#   out: /out/burner-$VERSION.iso
+#   out: /out/burner-$VERSION.iso, /out/burner-$VERSION.img
 set -eu
 
 src=/src/image
@@ -127,3 +128,33 @@ xorriso -as mkisofs -quiet -r -J -joliet-long -V BURNER \
 	-e --interval:appended_partition_2:all:: -no-emul-boot \
 	-o "$out" "$work/iso"
 echo "   $out $(du -h "$out" | cut -f1)"
+
+echo "== Disk image"
+# A plain GPT disk for a USB stick or an internal disk: one FAT32 ESP holding
+# the whole boot chain, then the Report partition. No ISO 9660 is involved.
+# GRUB reads the same menu, from the ESP: the ESP carries the marker file the
+# menu searches for.
+disk=$work/disk
+mkdir -p "$disk"
+cp -r "$work/iso/EFI" "$work/iso/boot" "$work/iso/burner" "$work/iso/.disk" "$disk"/
+find "$disk" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+# Room for the files plus 16 MiB, in whole MiB; FAT32 needs at least 33 MiB.
+espmib=$(( $(du -sm "$disk" | cut -f1) + 16 ))
+[ "$espmib" -ge 64 ] || espmib=64
+mkfs.vfat -C -F 32 -n BURNER-ESP -i 00000003 --invariant "$work/diskesp.img" $((espmib * 1024)) >/dev/null
+(cd "$disk" && MTOOLS_SKIP_CHECK=1 mcopy -s -m -i "$work/diskesp.img" EFI boot burner .disk ::/)
+
+rptmib=$(( $(stat -c %s "$work/reports.img") / 1048576 ))
+out=/out/burner-$VERSION.img
+rm -f "$out"
+# 1 MiB before the first partition and 1 MiB after the last, for the GPTs.
+truncate -s $((1 + espmib + rptmib + 1))M "$out"
+sfdisk --quiet "$out" <<TABLE
+label: gpt
+label-id: 6275726E-6572-4000-8000-000000000000
+start=1MiB, size=${espmib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=6275726E-6572-4000-8000-000000000001, name="Burner ESP"
+start=$((1 + espmib))MiB, size=${rptmib}MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=6275726E-6572-4000-8000-000000000002, name="Burner Reports"
+TABLE
+dd if="$work/diskesp.img" of="$out" bs=1M seek=1 conv=notrunc,sparse status=none
+dd if="$work/reports.img" of="$out" bs=1M seek=$((1 + espmib)) conv=notrunc,sparse status=none
+echo "   $out $(du -h --apparent-size "$out" | cut -f1)"

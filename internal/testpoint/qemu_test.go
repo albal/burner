@@ -1,9 +1,9 @@
 package testpoint
 
-// Test point 2: the Stage B ISO booted in QEMU with OVMF UEFI firmware and
+// Test point 2: the Stage B ISO and disk image booted in QEMU with OVMF UEFI firmware and
 // Secure Boot enabled, reporting to a reference Collector on the host.
 //
-// These tests run only when BURNER_ISO names an ISO (see `make test-qemu`);
+// These tests run only when BURNER_ISO and BURNER_IMG name them (see `make test-qemu`);
 // they need qemu-system-x86_64, OVMF with Microsoft keys enrolled, xorriso and mtools.
 
 import (
@@ -37,12 +37,14 @@ func envOr(name, def string) string {
 	return def
 }
 
-// Boot media for the ISO.
+// Boot media for the images.
 type media string
 
 const (
 	usbStick media = "usb"
 	cdROM    media = "cd"
+	sataDisk media = "sata"
+	nvmeDisk media = "nvme"
 )
 
 // guestCollectorURL is the Collector's URL as the guest reaches it: QEMU's
@@ -100,14 +102,32 @@ func TestQEMUInjectRunFromUSBWritesReportsToTheStick(t *testing.T) {
 	iso := requireQEMU(t)
 	requireTools(t, "mcopy")
 	img := isoWithCmdline(t, iso, "profile=inject")
+	requireInjectRunOnMedium(t, img, usbStick, 3)
+}
 
-	vm := bootQEMU(t, img, usbStick)
+func TestQEMUInjectRunFromDiskImageWritesReportsToTheDisk(t *testing.T) {
+	disk := requireQEMUImage(t, "BURNER_IMG")
+	requireTools(t, "mcopy", "mtype")
+	for _, m := range []media{usbStick, sataDisk, nvmeDisk} {
+		t.Run(string(m), func(t *testing.T) {
+			img := diskWithCmdline(t, disk, "profile=inject")
+			requireInjectRunOnMedium(t, img, m, 2)
+		})
+	}
+}
+
+// requireInjectRunOnMedium boots img, whose menu runs the inject Profile
+// without a Collector, and checks the Reports left on its Report partition,
+// GPT partition part.
+func requireInjectRunOnMedium(t *testing.T, img string, m media, part int) {
+	t.Helper()
+	vm := bootQEMU(t, img, m)
 	if err := vm.waitExit(10 * time.Minute); err != nil {
 		t.Fatalf("the machine did not power off after the Run: %v", err)
 	}
 	vm.requireSecureBoot(t)
 
-	reports := onlyRun(t, readRuns(t, reportPartition(t, img)))
+	reports := onlyRun(t, readRuns(t, reportPartition(t, img, part)))
 	final := reports[len(reports)-1]
 	if final.Kind != "final" {
 		t.Fatalf("last Report on the stick is %q, want final; Reports: %v", final.Kind, reports)
@@ -119,15 +139,21 @@ func TestQEMUInjectRunFromUSBWritesReportsToTheStick(t *testing.T) {
 }
 
 // reportPartition copies the files on the image's Report partition (GPT
-// partition 3) to a directory and returns it.
-func reportPartition(t *testing.T, img string) string {
+// partition n) to a directory and returns it.
+func reportPartition(t *testing.T, img string, n int) string {
 	t.Helper()
 	dir := t.TempDir()
-	part := img + "@@" + strconv.FormatInt(gptPartitionOffset(t, img, 3), 10)
+	part := mtoolsPartition(t, img, n)
 	if out, err := exec.Command("mcopy", "-s", "-n", "-i", part, "::/*", dir).CombinedOutput(); err != nil {
 		t.Fatalf("copying the Report partition: %v\n%s", err, out)
 	}
 	return dir
+}
+
+// mtoolsPartition names GPT partition n of a disk image for mtools' -i.
+func mtoolsPartition(t *testing.T, img string, n int) string {
+	t.Helper()
+	return img + "@@" + strconv.FormatInt(gptPartitionOffset(t, img, n), 10)
 }
 
 // gptPartitionOffset returns the byte offset of GPT partition n (from 1) in a
@@ -172,21 +198,53 @@ func countKind(reports []Report, kind string) int {
 	return n
 }
 
-// requireQEMU returns the ISO under test, skipping the test unless
-// BURNER_ISO is set and failing it if the tools it needs are missing.
+// requireQEMU returns the ISO under test, as requireQEMUImage does.
 func requireQEMU(t *testing.T) string {
 	t.Helper()
-	iso := os.Getenv("BURNER_ISO")
-	if iso == "" {
-		t.Skip("BURNER_ISO not set; run `make test-qemu`")
+	iso := requireQEMUImage(t, "BURNER_ISO")
+	requireTools(t, "xorriso")
+	return iso
+}
+
+// requireQEMUImage returns the image that the environment variable env names,
+// skipping the test unless it is set and failing it if QEMU or its firmware
+// is missing.
+func requireQEMUImage(t *testing.T, env string) string {
+	t.Helper()
+	image := os.Getenv(env)
+	if image == "" {
+		t.Skipf("%s not set; run `make test-qemu`", env)
 	}
-	requireTools(t, "qemu-system-x86_64", "xorriso")
-	for _, f := range []string{iso, ovmfCode, ovmfVars} {
+	requireTools(t, "qemu-system-x86_64")
+	for _, f := range []string{image, ovmfCode, ovmfVars} {
 		if !fileExists(f) {
 			t.Fatalf("%s not found", f)
 		}
 	}
-	return iso
+	return image
+}
+
+// diskWithCmdline is isoWithCmdline for the disk image, whose boot menu is a
+// file on its ESP.
+func diskWithCmdline(t *testing.T, disk, extra string) string {
+	t.Helper()
+	img := filepath.Join(t.TempDir(), "burner.img")
+	copyFile(t, disk, img)
+
+	const menu = "::/boot/grub/grub.cfg"
+	esp := mtoolsPartition(t, img, 1)
+	cfg, err := exec.Command("mtype", "-i", esp, menu).Output()
+	if err != nil {
+		t.Fatalf("reading the disk image's boot menu: %v", err)
+	}
+	patched := filepath.Join(t.TempDir(), "grub.cfg")
+	if err := os.WriteFile(patched, []byte(patchMenu(t, string(cfg), extra)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("mcopy", "-o", "-i", esp, patched, menu).CombinedOutput(); err != nil {
+		t.Fatalf("replacing the disk image's boot menu: %v\n%s", err, out)
+	}
+	return img
 }
 
 // isoWithCmdline copies the ISO and adds kernel parameters to every boot
@@ -278,14 +336,14 @@ func copyFile(t *testing.T, from, to string) {
 	}
 }
 
-// vm is a QEMU guest booting the ISO.
+// vm is a QEMU guest booting an image.
 type vm struct {
 	cmd    *exec.Cmd
 	log    string
 	exited chan error
 }
 
-// bootQEMU boots img as a USB stick or a CD on a UEFI machine with Secure
+// bootQEMU boots img from the given medium on a UEFI machine with Secure
 // Boot enforced. The guest is killed when the test ends.
 func bootQEMU(t *testing.T, img string, m media) *vm {
 	t.Helper()
@@ -319,6 +377,14 @@ func bootQEMU(t *testing.T, img string, m media) *vm {
 		args = append(args,
 			"-drive", "if=none,id=boot,media=cdrom,readonly=on,file="+img,
 			"-device", "ide-cd,drive=boot,bus=ide.0,bootindex=1")
+	case sataDisk:
+		args = append(args,
+			"-drive", "if=none,id=boot,format=raw,file="+img,
+			"-device", "ide-hd,drive=boot,bus=ide.0,bootindex=1")
+	case nvmeDisk:
+		args = append(args,
+			"-drive", "if=none,id=boot,format=raw,file="+img,
+			"-device", "nvme,drive=boot,serial=burner,bootindex=1")
 	}
 	v.cmd = exec.Command("qemu-system-x86_64", args...)
 	var stderr bytes.Buffer

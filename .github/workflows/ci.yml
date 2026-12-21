@@ -16,7 +16,7 @@ jobs:
           go-version-file: go.mod
       - run: make test
 
-  # Test point 2: build the Stage B ISO and boot it in QEMU/OVMF with Secure
+  # Test point 2: build the Stage B ISO and disk image and boot them in QEMU/OVMF with Secure
   # Boot, reporting to a reference Collector on the runner.
   qemu:
     runs-on: ubuntu-24.04
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # git describe names the ISO
+          fetch-depth: 0 # git describe names the images
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -41,6 +41,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: burner-iso
-          path: dist/burner-*.iso
+          name: burner-images
+          path: |
+            dist/burner-*.iso
+            dist/burner-*.img
           if-no-files-found: ignore

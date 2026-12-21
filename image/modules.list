@@ -3,7 +3,7 @@
 # build.sh. The init loads what the hardware needs by modalias and the
 # telemetry modules by name (see init).
 
-# USB stick: host controllers, mass storage, disks, the FAT Report partition.
+# USB stick and CD: host controllers, mass storage, disks.
 drivers/usb/common
 drivers/usb/core
 drivers/usb/host
@@ -12,6 +12,14 @@ drivers/scsi/sd_mod.ko.xz
 drivers/scsi/sr_mod.ko.xz
 drivers/cdrom
 drivers/ata
+
+# The disk image written to an internal disk: NVMe (also behind Intel VMD)
+# and virtio disks. SATA is covered by drivers/ata.
+drivers/nvme/host/nvme.ko.xz
+drivers/pci/controller/vmd.ko.xz
+drivers/block/virtio_blk.ko.xz
+
+# File systems and character sets for the Report partition.
 fs/fat
 fs/nls/nls_ascii.ko.xz
 fs/nls/nls_cp437.ko.xz
